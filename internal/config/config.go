@@ -6,20 +6,41 @@ import (
 	"os"
 )
 
+// ColumnNames menerima satu nama kolom ("DPP") atau daftar alias (["DPP", "Harga Kirim (DPP)"]) di JSON.
+type ColumnNames []string
+
+func (c *ColumnNames) UnmarshalJSON(data []byte) error {
+	var single string
+	if err := json.Unmarshal(data, &single); err == nil {
+		if single != "" {
+			*c = ColumnNames{single}
+		} else {
+			*c = nil
+		}
+		return nil
+	}
+	var list []string
+	if err := json.Unmarshal(data, &list); err != nil {
+		return fmt.Errorf("column_mapping harus berupa string atau array string: %w", err)
+	}
+	*c = ColumnNames(list)
+	return nil
+}
+
 // Branch mendefinisikan profil cabang + jenis nota sesuai PRD v0.2 bagian 7.
 type Branch struct {
-	Name             string            `json:"name"`
-	Label            string            `json:"label"`
-	Host             string            `json:"host"`
-	Port             int               `json:"port"`
-	Database         string            `json:"database"`
-	User             string            `json:"user"`
-	PasswordEnv      string            `json:"password_env"`
-	DcsPrefix        string            `json:"dcs_prefix"`
-	SubID            int               `json:"sub_id"`
-	PerPPN           float64           `json:"per_ppn"`
-	AllowedSuppliers []string          `json:"allowed_suppliers"`
-	ColumnMapping    map[string]string `json:"column_mapping"`
+	Name             string                 `json:"name"`
+	Label            string                 `json:"label"`
+	Host             string                 `json:"host"`
+	Port             int                    `json:"port"`
+	Database         string                 `json:"database"`
+	User             string                 `json:"user"`
+	PasswordEnv      string                 `json:"password_env"`
+	DcsPrefix        string                 `json:"dcs_prefix"`
+	SubID            int                    `json:"sub_id"`
+	PerPPN           float64                `json:"per_ppn"`
+	AllowedSuppliers []string               `json:"allowed_suppliers"`
+	ColumnMapping    map[string]ColumnNames `json:"column_mapping"`
 }
 
 // Password dibaca dari environment, tidak pernah masuk file config, git, log, atau ekspor.

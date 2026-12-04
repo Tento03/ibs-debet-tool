@@ -1,8 +1,11 @@
 package store
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
+
+	"ibs-debet-tool/internal/ibs"
 )
 
 func TestOpenSchemaTwoTables(t *testing.T) {
@@ -28,5 +31,52 @@ func TestOpenSchemaTwoTables(t *testing.T) {
 	}
 	if len(tables) != 2 || tables[0] != "job_rows" || tables[1] != "jobs" {
 		t.Fatalf("diharapkan hanya tabel [job_rows jobs], didapat %v", tables)
+	}
+}
+
+func TestCreatePreviewJobAndQuery(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	ctx := context.Background()
+	rows := []ibs.Row{
+		{Seq: 1, Tgl: "2026-01-15", SupID: "INT130100044", SubID: 8, ChaID: "MHK001", Amt: 1500000, PerPPN: 0},
+		{Seq: 2, Tgl: "2026-01-16", SupID: "INT130100044", SubID: 8, ChaID: "MHK002", Amt: 2000000, PerPPN: 0},
+	}
+	id, err := s.CreatePreviewJob(ctx, CreateJobParams{
+		FileName:      "test.csv",
+		FileHash:      "abc123",
+		BranchProfile: "TANGERANG",
+		PerPPN:        0,
+		ExpectedRows:  2,
+		ExpectedTotal: 3500000,
+		CreatedBy:     "budi",
+	}, rows)
+	if err != nil {
+		t.Fatalf("CreatePreviewJob gagal: %v", err)
+	}
+
+	job, err := s.GetJob(ctx, id)
+	if err != nil {
+		t.Fatalf("GetJob gagal: %v", err)
+	}
+	if job.Status != "previewed" || job.Counts.Pending != 2 || job.Counts.Total != 2 {
+		t.Fatalf("status/hitungan job salah: %+v", job)
+	}
+
+	gotRows, err := s.ListJobRows(ctx, id, "pending")
+	if err != nil {
+		t.Fatalf("ListJobRows gagal: %v", err)
+	}
+	if len(gotRows) != 2 || gotRows[0].ChaID != "MHK001" {
+		t.Fatalf("isi rows salah: %+v", gotRows)
+	}
+
+	hashes, err := s.FindJobsByFileHash(ctx, "abc123")
+	if err != nil || len(hashes) != 1 || hashes[0] != id {
+		t.Fatalf("FindJobsByFileHash salah: %v, %v", hashes, err)
 	}
 }

@@ -17,11 +17,11 @@
       "per_ppn": 0,
       "allowed_suppliers": ["INT130100044"],
       "column_mapping": {
-        "cha_id": "NO RANGKA",
-        "tgl": "TANGGAL",
-        "sup_id": "SUPPLIER",
-        "amt": "NOMINAL",
-        "remark": "KETERANGAN"
+        "cha_id": ["NO RANGKA", "NO. RANGKA"],
+        "tgl": ["TGL TRANSAKSI", "TANGGAL", "TGL"],
+        "sup_id": ["SUPPLIER", "KODE SUPPLIER"],
+        "amt": ["DPP", "NOMINAL"],
+        "remark": ["KETERANGAN", "NOTE 1"]
       }
     }
   ]

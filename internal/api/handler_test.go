@@ -1,0 +1,106 @@
+package api
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"ibs-debet-tool/internal/config"
+	"ibs-debet-tool/internal/ibs"
+	"ibs-debet-tool/internal/store"
+)
+
+func newTestHandler(t *testing.T, fake *ibs.Fake) *http.ServeMux {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	cfg := &config.Config{
+		LogPath:  filepath.Join(dir, "app.log"),
+		MaxBatch: 100,
+		Branches: []config.Branch{{
+			Name:             "TANGERANG",
+			Label:            "Tangerang (Kaca Film)",
+			Host:             "db-copy",
+			Database:         "ibs_copy",
+			DcsPrefix:        "2613",
+			SubID:            8,
+			PerPPN:           0,
+			AllowedSuppliers: []string{"INT130100044"},
+			ColumnMapping: map[string]config.ColumnNames{
+				"cha_id": {"NO RANGKA"},
+				"tgl":    {"TANGGAL"},
+				"sup_id": {"SUPPLIER"},
+				"amt":    {"NOMINAL"},
+				"remark": {"KETERANGAN"},
+			},
+		}},
+	}
+	h := NewHandler(cfg, st, func(config.Branch) (ibs.Adapter, error) { return fake, nil })
+	mux := http.NewServeMux()
+	h.Register(mux)
+	return mux
+}
+
+func TestCreateJobPreviewAndReadRows(t *testing.T) {
+	fake := ibs.NewFake()
+	fake.Notes[ibs.Key{ChaID: "MHK002", SupID: "INT130100044", SubID: 8, Amt: 2000000}] = []string{"2613000999"}
+	mux := newTestHandler(t, fake)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("branch", "TANGERANG")
+	_ = mw.WriteField("operator", "budi")
+	fw, _ := mw.CreateFormFile("file", "kf.csv")
+	_, _ = fw.Write([]byte("NO RANGKA,TANGGAL,SUPPLIER,NOMINAL,KETERANGAN\nMHK001,2026-01-15,INT130100044,1500000,Unit 1\nMHK002,2026-01-16,INT130100044,2000000,Unit 2\n"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status diharapkan 201, didapat %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		JobID         int64  `json:"job_id"`
+		ExpectedRows  int    `json:"expected_rows"`
+		ExpectedTotal int64  `json:"expected_total"`
+		DBCheckStatus string `json:"db_check_status"`
+		Issues        []any  `json:"issues"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.ExpectedRows != 2 || resp.ExpectedTotal != 3500000 || resp.DBCheckStatus != "checked" {
+		t.Fatalf("respons preview tidak sesuai: %+v", resp)
+	}
+	if len(resp.Issues) != 1 {
+		t.Fatalf("diharapkan 1 peringatan duplikat sl_dcs, didapat %d", len(resp.Issues))
+	}
+
+	// Cek GET /api/jobs/{id}
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/jobs/%d", resp.JobID), nil))
+	if getRec.Code != http.StatusOK {
+		t.Fatalf("GET job gagal: %d %s", getRec.Code, getRec.Body.String())
+	}
+
+	// Cek GET /api/jobs/{id}/rows
+	rowsRec := httptest.NewRecorder()
+	mux.ServeHTTP(rowsRec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/jobs/%d/rows?status=pending", resp.JobID), nil))
+	if rowsRec.Code != http.StatusOK {
+		t.Fatalf("GET rows gagal: %d %s", rowsRec.Code, rowsRec.Body.String())
+	}
+}
