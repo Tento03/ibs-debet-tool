@@ -36,3 +36,23 @@ func TestLoadColumnAliases(t *testing.T) {
 		t.Fatalf("array alias gagal di-unmarshal: %v", b.ColumnMapping["amt"])
 	}
 }
+
+func TestLoadEnvIfExists(t *testing.T) {
+	p := filepath.Join(t.TempDir(), ".env")
+	content := "# komentar\r\nIBS_TEST_ENV_ONE=rahasia123\r\nIBS_TEST_ENV_TWO=\"dua=tiga\"\r\n"
+	if err := os.WriteFile(p, []byte(content), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("IBS_TEST_ENV_TWO", "dari_shell")
+	if err := LoadEnvIfExists(p); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Unsetenv("IBS_TEST_ENV_ONE") })
+
+	if got := os.Getenv("IBS_TEST_ENV_ONE"); got != "rahasia123" {
+		t.Fatalf("env dari file .env tidak terbaca: %q", got)
+	}
+	if got := os.Getenv("IBS_TEST_ENV_TWO"); got != "dari_shell" {
+		t.Fatalf("env dari shell seharusnya tidak tertimpa: %q", got)
+	}
+}

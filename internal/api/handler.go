@@ -151,6 +151,11 @@ func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 
 	// F-04: cek baca-saja ke DB IBS (supplier terdaftar & duplikat di sl_dcs).
 	dbCheckStatus, dbIssues := h.runReadOnlyDBChecks(r, branch, parsed.Rows)
+	for _, iss := range dbIssues {
+		if iss.Level == "error" {
+			parsed.HasErrors = true
+		}
+	}
 	parsed.Issues = append(parsed.Issues, dbIssues...)
 
 	jobID, err := h.store.CreatePreviewJob(r.Context(), store.CreateJobParams{

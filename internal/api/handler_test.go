@@ -104,3 +104,36 @@ func TestCreateJobPreviewAndReadRows(t *testing.T) {
 		t.Fatalf("GET rows gagal: %d %s", rowsRec.Code, rowsRec.Body.String())
 	}
 }
+
+func TestCreateJobDBErrorMarksHasErrors(t *testing.T) {
+	fake := ibs.NewFake()
+	fake.Suppliers["INT130100044"] = false
+	mux := newTestHandler(t, fake)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("branch", "TANGERANG")
+	_ = mw.WriteField("operator", "budi")
+	fw, _ := mw.CreateFormFile("file", "kf.csv")
+	_, _ = fw.Write([]byte("NO RANGKA,TANGGAL,SUPPLIER,NOMINAL,KETERANGAN\nMHK001,2026-01-15,INT130100044,1500000,Unit 1\n"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status diharapkan 201, didapat %d: %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		HasErrors   bool   `json:"has_errors"`
+		StatusLabel string `json:"status_label"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.HasErrors || resp.StatusLabel == "lolos pengecekan alat" {
+		t.Fatalf("error DB seharusnya menandai has_errors=true, didapat: %+v", resp)
+	}
+}

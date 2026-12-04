@@ -11,6 +11,9 @@ import (
 )
 
 func main() {
+	if err := config.LoadEnvIfExists(".env"); err != nil {
+		log.Fatalf("gagal membaca .env: %v", err)
+	}
 	path := os.Getenv("CONFIG")
 	if path == "" {
 		path = "config.json"
