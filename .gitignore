@@ -1,0 +1,9 @@
+config.json
+.env
+data/*.db
+data/*.db-*
+data/*.log
+web/node_modules/
+web/.next/
+web/out/
+*.exe

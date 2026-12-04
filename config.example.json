@@ -1,0 +1,28 @@
+{
+  "listen": "127.0.0.1:8080",
+  "sqlite_path": "data/app.db",
+  "log_path": "data/app.log",
+  "max_batch": 100,
+  "branches": [
+    {
+      "name": "TANGERANG",
+      "label": "Tangerang (Kaca Film)",
+      "host": "ISI_HOST",
+      "port": 3306,
+      "database": "ISI_NAMA_DATABASE",
+      "user": "ISI_USER",
+      "password_env": "IBS_PASS_TANGERANG",
+      "dcs_prefix": "2613",
+      "sub_id": 8,
+      "per_ppn": 0,
+      "allowed_suppliers": ["INT130100044"],
+      "column_mapping": {
+        "cha_id": "NO RANGKA",
+        "tgl": "TANGGAL",
+        "sup_id": "SUPPLIER",
+        "amt": "NOMINAL",
+        "remark": "KETERANGAN"
+      }
+    }
+  ]
+}
