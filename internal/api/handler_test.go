@@ -137,3 +137,88 @@ func TestCreateJobDBErrorMarksHasErrors(t *testing.T) {
 		t.Fatalf("error DB seharusnya menandai has_errors=true, didapat: %+v", resp)
 	}
 }
+
+func TestRunBatchReconcileAndReportAPI(t *testing.T) {
+	fake := ibs.NewFake()
+	fake.SupplierBuy["INT130100044"] = 100000
+	mux := newTestHandler(t, fake)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("branch", "TANGERANG")
+	_ = mw.WriteField("operator", "budi")
+	fw, _ := mw.CreateFormFile("file", "kf.csv")
+	_, _ = fw.Write([]byte("NO RANGKA,TANGGAL,SUPPLIER,NOMINAL,KETERANGAN\nMHK001,2026-01-15,INT130100044,113000,Unit 1\nMHK002,2026-01-16,INT130100044,113000,Unit 2\n"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload gagal: %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		JobID int64 `json:"job_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	runReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/jobs/%d/run", created.JobID), bytes.NewBufferString(`{"n":2,"operator":"tento"}`))
+	runReq.Header.Set("Content-Type", "application/json")
+	runRec := httptest.NewRecorder()
+	mux.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusOK {
+		t.Fatalf("run gagal: %d %s", runRec.Code, runRec.Body.String())
+	}
+
+	recReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/jobs/%d/reconciliation", created.JobID), nil)
+	recRec := httptest.NewRecorder()
+	mux.ServeHTTP(recRec, recReq)
+	if recRec.Code != http.StatusOK {
+		t.Fatalf("reconciliation gagal: %d %s", recRec.Code, recRec.Body.String())
+	}
+
+	repReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/jobs/%d/report.xlsx", created.JobID), nil)
+	repRec := httptest.NewRecorder()
+	mux.ServeHTTP(repRec, repReq)
+	if repRec.Code != http.StatusOK || repRec.Body.Len() == 0 {
+		t.Fatalf("report.xlsx gagal: %d len=%d", repRec.Code, repRec.Body.Len())
+	}
+}
+
+func TestCreateJobPreview_MissingCarAndWrongPrefix(t *testing.T) {
+	fake := ibs.NewFake()
+	fake.Profile = ibs.ProfileInfo{Host: "db-copy", Database: "ibs_copy", NextDcsID: "9999000001"}
+	fake.Cars = map[string]bool{"MHK001": true} // MHK002 sengaja tidak ada
+	mux := newTestHandler(t, fake)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("branch", "TANGERANG")
+	_ = mw.WriteField("operator", "budi")
+	fw, _ := mw.CreateFormFile("file", "kf.csv")
+	_, _ = fw.Write([]byte("NO RANGKA,TANGGAL,SUPPLIER,NOMINAL,KETERANGAN\nMHK001,2026-01-15,INT130100044,113000,Unit 1\nMHK002,2026-01-16,INT130100044,113000,Unit 2\n"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload gagal: %d %s", rec.Code, rec.Body.String())
+	}
+
+	var resp struct {
+		HasErrors bool `json:"has_errors"`
+		Issues    []struct {
+			Level string `json:"level"`
+			Field string `json:"field"`
+		} `json:"issues"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.HasErrors || len(resp.Issues) != 2 {
+		t.Fatalf("diharapkan 1 error prefix + 1 warning ms_sl_car, didapat: %+v", resp)
+	}
+}

@@ -1,27 +1,29 @@
 # Alat Input Massal Nota Debet IBS Sales
 
-Versi 0.2 (disederhanakan) — Setup workspace awal sesuai PRD v0.2. Belum ada penulisan ke database produksi IBS.
+Versi 0.2 (R1 + R2) — Unggah CSV/XLSX, preview validasi & cek baca-saja, eksekusi batch kecil `InsertSlDcs`, rekonsiliasi saldo, dan ekspor laporan `.xlsx`.
 
 ## Prasyarat
 - Go 1.22+
 - Node.js 20+ & npm
-- Akses baca-saja ke salinan database IBS (untuk pengujian wajib sebelum produksi)
+- Akses ke **salinan database IBS** untuk pengujian wajib (A1–A9) sebelum dipakai di produksi
 
 ## Struktur Workspace
 - `cmd/server` — HTTP server Go (API + menyajikan frontend statis dari `web/out`)
-- `internal/config` — profil cabang dari JSON; password DB dibaca dari environment variable
+- `internal/config` — profil cabang dari `config.json` & pemuat `.env` opsional (password tidak masuk git/log/ekspor)
+- `internal/importer` — parser `.csv` / `.xlsx` multi-sheet, alias kolom, normalisasi tanggal/nominal, validasi `InsertSlDcs`
 - `internal/store` — SQLite (2 tabel: `jobs` dan `job_rows` sesuai PRD bagian 8)
-- `internal/ibs` — antarmuka adapter IBS (`mysql.go` stub menunggu struktur `sl_dcs` & `InsertSlDcs`, `fake.go` untuk uji)
+- `internal/ibs` — antarmuka adapter IBS (`mysql.go` dengan `InsertSlDcs`, `GetId` preview, `GET_LOCK`, & rekonsiliasi; `fake.go` untuk uji)
+- `internal/runner` — eksekusi batch `n` baris, pemulihan `running`, rekonsiliasi F-15, dan ekspor `.xlsx` F-16
+- `internal/api` — endpoint HTTP R1 + R2 & log aplikasi append-only (`data/app.log`)
 - `web/` — frontend Next.js + TypeScript (`output: 'export'` → `web/out`)
-- `data/` — lokasi default `app.db` dan log aplikasi append-only (di-ignore git)
+- `data/` — lokasi default `app.db` dan `app.log` (di-ignore git)
 
 ## Cara Menjalankan
-1. Siapkan konfigurasi & environment:
+1. Siapkan konfigurasi & password DB:
    ```powershell
    Copy-Item config.example.json config.json
    Copy-Item .env.example .env
-   # Edit config.json sesuai host/database/user cabang, lalu set password di environment:
-   $env:IBS_PASS_TANGERANG="isi_password"
+   # Isi host/database/user di config.json dan password di .env (IBS_PASS_TANGERANG=...)
    ```
 2. Build frontend statis:
    ```powershell
@@ -29,12 +31,9 @@ Versi 0.2 (disederhanakan) — Setup workspace awal sesuai PRD v0.2. Belum ada p
    npm run build   # menghasilkan web/out
    cd ..
    ```
-3. Jalankan test & server Go:
+3. Jalankan unit test & server Go:
    ```powershell
    go test ./...
    go run ./cmd/server
-   # Buka http://127.0.0.1:8080 (atau cek /api/health)
+   # Buka http://127.0.0.1:8080
    ```
-
-## Catatan Tahap Berikutnya
-- `internal/ibs/mysql.go` masih stub (`ErrNotImplemented`) sampai struktur `sl_dcs`, counter `GetId`, dan `SHOW CREATE PROCEDURE InsertSlDcs` diverifikasi di salinan database.

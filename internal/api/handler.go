@@ -19,6 +19,7 @@ import (
 	"ibs-debet-tool/internal/config"
 	"ibs-debet-tool/internal/ibs"
 	"ibs-debet-tool/internal/importer"
+	"ibs-debet-tool/internal/runner"
 	"ibs-debet-tool/internal/store"
 )
 
@@ -30,6 +31,7 @@ type Handler struct {
 	cfg        *config.Config
 	store      *store.Store
 	newAdapter AdapterFactory
+	runner     *runner.Runner
 	logMu      sync.Mutex
 }
 
@@ -43,15 +45,20 @@ func NewHandler(cfg *config.Config, st *store.Store, factory AdapterFactory) *Ha
 		cfg:        cfg,
 		store:      st,
 		newAdapter: factory,
+		runner:     runner.New(cfg, st, runner.AdapterFactory(factory)),
 	}
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/health", h.handleHealth)
 	mux.HandleFunc("GET /api/branches", h.handleBranches)
+	mux.HandleFunc("GET /api/jobs", h.handleListJobs)
 	mux.HandleFunc("POST /api/jobs", h.handleCreateJob)
 	mux.HandleFunc("GET /api/jobs/{id}", h.handleGetJob)
 	mux.HandleFunc("GET /api/jobs/{id}/rows", h.handleGetJobRows)
+	mux.HandleFunc("POST /api/jobs/{id}/run", h.handleRunJob)
+	mux.HandleFunc("GET /api/jobs/{id}/reconciliation", h.handleReconciliation)
+	mux.HandleFunc("GET /api/jobs/{id}/report.xlsx", h.handleReportXLSX)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -149,8 +156,8 @@ func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// F-04: cek baca-saja ke DB IBS (supplier terdaftar & duplikat di sl_dcs).
-	dbCheckStatus, dbIssues := h.runReadOnlyDBChecks(r, branch, parsed.Rows)
+	// F-04: cek baca-saja ke DB IBS (profil/prefix GetId, ms_sup, ms_sl_car, & duplikat sl_dcs).
+	dbCheckStatus, dbProfile, dbIssues := h.runReadOnlyDBChecks(r, branch, parsed.Rows)
 	for _, iss := range dbIssues {
 		if iss.Level == "error" {
 			parsed.HasErrors = true
@@ -203,6 +210,7 @@ func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 		"previous_job_ids":       prevJobIDs,
 		"status_label":           statusLabel,
 		"db_check_status":        dbCheckStatus,
+		"db_profile":             dbProfile,
 		"has_errors":             parsed.HasErrors,
 		"expected_rows":          parsed.ExpectedRows,
 		"expected_total":         parsed.ExpectedTotal,
@@ -219,9 +227,9 @@ func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, rows []ibs.Row) (string, []importer.Issue) {
+func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, rows []ibs.Row) (string, *ibs.ProfileInfo, []importer.Issue) {
 	if branch.Host == "" || branch.Host == "ISI_HOST" || branch.Database == "" || branch.Database == "ISI_NAMA_DATABASE" {
-		return "skipped_unconfigured", []importer.Issue{{
+		return "skipped_unconfigured", nil, []importer.Issue{{
 			Level:   "warning",
 			Field:   "db_check",
 			Message: "Cek baca-saja ke DB IBS dilewati: host/database profil cabang belum diisi.",
@@ -230,7 +238,7 @@ func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, row
 
 	adapter, err := h.newAdapter(branch)
 	if err != nil {
-		return "skipped_error", []importer.Issue{{
+		return "skipped_error", nil, []importer.Issue{{
 			Level:   "warning",
 			Field:   "db_check",
 			Message: fmt.Sprintf("Gagal membuka koneksi baca-saja ke DB IBS: %v", err),
@@ -239,6 +247,32 @@ func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, row
 	defer func() { _ = adapter.Close() }()
 
 	var issues []importer.Issue
+
+	// F-10 preview: cocokkan hostname/database & preview prefix dcs_id dari GetId (baca-saja).
+	var profilePtr *ibs.ProfileInfo
+	if info, err := adapter.CheckProfile(r.Context()); err != nil {
+		issues = append(issues, importer.Issue{
+			Level:   "warning",
+			Field:   "profile",
+			Message: fmt.Sprintf("Gagal cek profil/prefix GetId di DB IBS: %v", err),
+		})
+	} else {
+		profilePtr = &info
+		if err := runner.VerifyProfileInfo(branch, info); err != nil {
+			issues = append(issues, importer.Issue{
+				Level:   "error",
+				Field:   "profile",
+				Message: err.Error(),
+			})
+		} else if branch.DcsPrefix != "" && info.NextDcsID == "" {
+			issues = append(issues, importer.Issue{
+				Level:   "warning",
+				Field:   "dcs_prefix",
+				Message: "Preview calon dcs_id (GetId) belum terbaca — cek sy_const / sy_id / sbm_sys.instance di DB target.",
+			})
+		}
+	}
+
 	checkedSup := map[string]bool{}
 	for _, row := range rows {
 		if row.SupID == "" || checkedSup[row.SupID] {
@@ -247,18 +281,18 @@ func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, row
 		checkedSup[row.SupID] = true
 		ok, err := adapter.SupplierExists(r.Context(), row.SupID)
 		if errors.Is(err, ibs.ErrNotImplemented) {
-			return "skipped_stub", []importer.Issue{{
+			return "skipped_stub", profilePtr, append(issues, importer.Issue{
 				Level:   "warning",
 				Field:   "db_check",
 				Message: "Cek baca-saja ke DB IBS dilewati: query sl_dcs/ms_sup menunggu verifikasi salinan database.",
-			}}
+			})
 		}
 		if err != nil {
-			return "skipped_error", []importer.Issue{{
+			return "skipped_error", profilePtr, append(issues, importer.Issue{
 				Level:   "warning",
 				Field:   "db_check",
 				Message: fmt.Sprintf("Gagal cek supplier di DB IBS: %v", err),
-			}}
+			})
 		}
 		if !ok {
 			issues = append(issues, importer.Issue{
@@ -270,20 +304,54 @@ func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, row
 		}
 	}
 
+	// Cek keberadaan cha_id di ms_sl_car (baca-saja) agar typo nomor rangka terdeteksi sebelum eksekusi.
+	chaSet := map[string]bool{}
+	chaList := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if row.ChaID != "" && !chaSet[row.ChaID] {
+			chaSet[row.ChaID] = true
+			chaList = append(chaList, row.ChaID)
+		}
+	}
+	if len(chaList) > 0 {
+		foundCars, err := adapter.GetCarOthersTotals(r.Context(), chaList)
+		if err != nil {
+			issues = append(issues, importer.Issue{
+				Level:   "warning",
+				Field:   "ms_sl_car",
+				Message: fmt.Sprintf("Gagal cek daftar nomor rangka di ms_sl_car: %v", err),
+			})
+		} else {
+			for _, row := range rows {
+				if row.ChaID == "" {
+					continue
+				}
+				if _, ok := foundCars[strings.ToUpper(row.ChaID)]; !ok {
+					issues = append(issues, importer.Issue{
+						Seq:     row.Seq,
+						Level:   "warning",
+						Field:   "ms_sl_car",
+						Message: fmt.Sprintf("No rangka %q tidak ditemukan di ms_sl_car (UPDATE amt_others di InsertSlDcs tidak akan berdampak)", row.ChaID),
+					})
+				}
+			}
+		}
+	}
+
 	for _, row := range rows {
 		if row.ChaID == "" || row.SupID == "" || row.Amt <= 0 {
 			continue
 		}
 		existing, err := adapter.FindByKey(r.Context(), row.Key())
 		if errors.Is(err, ibs.ErrNotImplemented) {
-			return "skipped_stub", append(issues, importer.Issue{
+			return "skipped_stub", profilePtr, append(issues, importer.Issue{
 				Level:   "warning",
 				Field:   "db_check",
 				Message: "Cek duplikat sl_dcs dilewati: struktur sl_dcs menunggu verifikasi salinan database.",
 			})
 		}
 		if err != nil {
-			return "skipped_error", append(issues, importer.Issue{
+			return "skipped_error", profilePtr, append(issues, importer.Issue{
 				Level:   "warning",
 				Field:   "db_check",
 				Message: fmt.Sprintf("Gagal cek duplikat sl_dcs: %v", err),
@@ -299,7 +367,7 @@ func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, row
 		}
 	}
 
-	return "checked", issues
+	return "checked", profilePtr, issues
 }
 
 func (h *Handler) handleGetJob(w http.ResponseWriter, r *http.Request) {
@@ -357,6 +425,108 @@ func (h *Handler) handleGetJobRows(w http.ResponseWriter, r *http.Request) {
 		"job_id": jobID,
 		"rows":   rows,
 	})
+}
+
+func (h *Handler) handleListJobs(w http.ResponseWriter, r *http.Request) {
+	jobs, err := h.store.ListJobs(r.Context(), 20)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "system", fmt.Sprintf("gagal mengambil daftar job: %v", err))
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"max_batch": h.cfg.MaxBatch,
+		"jobs":      jobs,
+	})
+}
+
+func (h *Handler) handleRunJob(w http.ResponseWriter, r *http.Request) {
+	jobID, ok := parseJobID(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		N        int    `json:"n"`
+		Operator string `json:"operator"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "validation", "body JSON tidak valid (butuh {n, operator})")
+		return
+	}
+
+	res, err := h.runner.RunBatch(r.Context(), jobID, req.N, req.Operator)
+	if err != nil {
+		h.writeRunnerError(w, err)
+		return
+	}
+
+	op := strings.TrimSpace(req.Operator)
+	if op == "" && res.Job != nil {
+		op = res.Job.CreatedBy
+	}
+	branchName := ""
+	if res.Job != nil {
+		branchName = res.Job.BranchProfile
+	}
+	h.appendLog(op, branchName, "batch_run", &jobID, map[string]any{
+		"batch_no":         res.BatchNo,
+		"requested_n":      res.RequestedN,
+		"executed_n":       res.ExecutedN,
+		"ok_n":             res.OkN,
+		"skipped_n":        res.SkippedN,
+		"failed_n":         res.FailedN,
+		"stopped_on_error": res.StoppedOnError,
+		"stop_reason":      res.StopReason,
+	})
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (h *Handler) handleReconciliation(w http.ResponseWriter, r *http.Request) {
+	jobID, ok := parseJobID(w, r)
+	if !ok {
+		return
+	}
+	rep, err := h.runner.Reconcile(r.Context(), jobID)
+	if err != nil {
+		h.writeRunnerError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, rep)
+}
+
+func (h *Handler) handleReportXLSX(w http.ResponseWriter, r *http.Request) {
+	jobID, ok := parseJobID(w, r)
+	if !ok {
+		return
+	}
+	data, fileName, err := h.runner.ExportReportXLSX(r.Context(), jobID)
+	if err != nil {
+		h.writeRunnerError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
+}
+
+func (h *Handler) writeRunnerError(w http.ResponseWriter, err error) {
+	var te *runner.TypedError
+	if errors.As(err, &te) {
+		status := http.StatusInternalServerError
+		switch te.Type {
+		case "validation":
+			if errors.Is(err, runner.ErrBranchBusy) {
+				status = http.StatusConflict
+			} else {
+				status = http.StatusBadRequest
+			}
+		case "procedure":
+			status = http.StatusUnprocessableEntity
+		}
+		writeError(w, status, te.Type, te.Message)
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "system", err.Error())
 }
 
 func (h *Handler) appendLog(operator, branch, action string, jobID *int64, detail any) {

@@ -79,4 +79,24 @@ func TestCreatePreviewJobAndQuery(t *testing.T) {
 	if err != nil || len(hashes) != 1 || hashes[0] != id {
 		t.Fatalf("FindJobsByFileHash salah: %v, %v", hashes, err)
 	}
+
+	if err := s.SetJobSaldoAwalIfEmpty(ctx, id, `{"INT130100044":1000}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkRowRunning(ctx, gotRows[0].ID, 1, "budi"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkRowDone(ctx, gotRows[0].ID, ibs.Result{DcsID: "2613000001", DPP: "1500000", Tax: "0"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkRowSkipped(ctx, gotRows[1].ID, "2613000002", "sudah ada", 1, "budi"); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.RefreshJobStatus(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != "done" {
+		t.Fatalf("status job diharapkan done, didapat %q", status)
+	}
 }

@@ -7,7 +7,7 @@ import (
 	"errors"
 )
 
-var ErrNotImplemented = errors.New("belum diimplementasikan: tunggu hasil SHOW CREATE PROCEDURE InsertSlDcs dan struktur sl_dcs")
+var ErrNotImplemented = errors.New("belum diimplementasikan")
 
 // Row = format kanonik (F-02): seq,tgl,sup_id,sub_id,sub_id2,sub_id3,cha_id,amt,per_ppn,remark
 type Row struct {
@@ -42,18 +42,37 @@ type Result struct {
 }
 
 type ProfileInfo struct {
-	Host     string `json:"host"`
-	Database string `json:"database"`
+	Host      string `json:"host"`
+	Database  string `json:"database"`
+	NextDcsID string `json:"next_dcs_id,omitempty"`
+}
+
+type NoteRecord struct {
+	DcsID    string  `json:"dcs_id"`
+	ChaID    string  `json:"cha_id"`
+	SupID    string  `json:"sup_id"`
+	SubID    int     `json:"sub_id"`
+	Amt      float64 `json:"amt"`
+	PerPPN   float64 `json:"per_ppn"`
+	IsCancel int     `json:"is_cancel"`
 }
 
 type Adapter interface {
-	// CheckProfile: baca-saja. Dipakai untuk cocokkan profil cabang sebelum baris pertama (F-10).
+	// CheckProfile: baca-saja. Cocokkan host, nama DB, dan preview prefix dcs_id sebelum baris pertama (F-10).
 	CheckProfile(ctx context.Context) (ProfileInfo, error)
+	// AcquireLock: mengunci cabang di level DB (GET_LOCK) pada koneksi job (F-09).
+	AcquireLock(ctx context.Context, lockName string) (func() error, error)
 	// SupplierExists: baca-saja. Memeriksa apakah sup_id terdaftar di ms_sup (F-04).
 	SupplierExists(ctx context.Context, supID string) (bool, error)
-	// FindByKey: baca-saja. Mengembalikan dcs_id nota yang kuncinya sama di sl_dcs (F-04/F-08).
+	// FindByKey: baca-saja. Mengembalikan dcs_id nota aktif yang kuncinya sama di sl_dcs (F-04/F-08).
 	FindByKey(ctx context.Context, k Key) ([]string, error)
 	// InsertSlDcs: SATU-SATUNYA jalur tulis (F-11).
 	InsertSlDcs(ctx context.Context, r Row, createBy string) (Result, error)
+	// GetSupplierBuyTotal: baca-saja ms_sup.amt_buy untuk rekonsiliasi (F-15).
+	GetSupplierBuyTotal(ctx context.Context, supID string) (float64, error)
+	// GetCarOthersTotals: baca-saja ms_sl_car.amt_others per cha_id untuk rekonsiliasi (F-15).
+	GetCarOthersTotals(ctx context.Context, chaIDs []string) (map[string]float64, error)
+	// GetNotesByIDs: baca-saja sl_dcs per dcs_id untuk rekonsiliasi (F-15).
+	GetNotesByIDs(ctx context.Context, dcsIDs []string) (map[string]NoteRecord, error)
 	Close() error
 }
