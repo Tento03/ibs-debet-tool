@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Alat Input Massal Nota Debet IBS Sales",
+  title: "Alat Input Nota Debet IBS Sales",
   description:
     "Alat internal untuk unggah, preview, eksekusi batch, dan rekonsiliasi nota debet IBS Sales.",
 };

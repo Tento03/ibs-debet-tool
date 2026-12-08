@@ -6,22 +6,115 @@
   "branches": [
     {
       "name": "TANGERANG",
-      "label": "Tangerang (Kaca Film)",
+      "label": "Kaca Film",
       "host": "ISI_HOST",
       "port": 3306,
       "database": "ISI_NAMA_DATABASE",
       "user": "ISI_USER",
       "password_env": "IBS_PASS_TANGERANG",
-      "dcs_prefix": "2613",
+      "dcs_prefix": "DC-2613",
       "sub_id": 8,
       "per_ppn": 0,
-      "allowed_suppliers": ["INT130100044"],
+      "allowed_suppliers": [
+        "INT130100044"
+      ],
       "column_mapping": {
-        "cha_id": ["NO RANGKA", "NO. RANGKA"],
-        "tgl": ["TGL TRANSAKSI", "TANGGAL", "TGL"],
-        "sup_id": ["SUPPLIER", "KODE SUPPLIER"],
-        "amt": ["DPP", "NOMINAL"],
-        "remark": ["KETERANGAN", "NOTE 1"]
+        "cha_id": [
+          "NO RANGKA",
+          "NO. RANGKA"
+        ],
+        "tgl": [
+          "TGL TRANSAKSI",
+          "TANGGAL",
+          "TGL"
+        ],
+        "sup_id": [
+          "SUPPLIER",
+          "KODE SUPPLIER"
+        ],
+        "amt": [
+          "DPP",
+          "NOMINAL"
+        ],
+        "remark": [
+          "KETERANGAN"
+        ]
+      }
+    },
+    {
+      "name": "TANGERANG_KIRIM_UNIT",
+      "label": "Tangerang (Kirim Unit / Ekspedisi)",
+      "host": "ISI_HOST",
+      "port": 3306,
+      "database": "ISI_NAMA_DATABASE",
+      "user": "ISI_USER",
+      "password_env": "IBS_PASS_TANGERANG",
+      "dcs_prefix": "DC-2613",
+      "sub_id": 7,
+      "sub_id2": 1,
+      "per_ppn": 0,
+      "allowed_suppliers": [
+        "EXP130100025"
+      ],
+      "column_mapping": {
+        "cha_id": [
+          "NO RANGKA",
+          "NO. RANGKA"
+        ],
+        "tgl": [
+          "TGL TRANSAKSI",
+          "TANGGAL",
+          "TGL"
+        ],
+        "sup_id": [
+          "SUPPLIER",
+          "KODE SUPPLIER"
+        ],
+        "amt": [
+          "Harga Kirim (DPP)",
+          "DPP"
+        ],
+        "remark": [
+          "KETERANGAN"
+        ]
+      }
+    },
+    {
+      "name": "TANGERANG_BBN",
+      "label": "Tangerang (BBN Non-PNBP)",
+      "host": "ISI_HOST",
+      "port": 3306,
+      "database": "ISI_NAMA_DATABASE",
+      "user": "ISI_USER",
+      "password_env": "IBS_PASS_TANGERANG",
+      "dcs_prefix": "DC-2613",
+      "sub_id": 203,
+      "sub_id2": 1,
+      "per_ppn": 0,
+      "allowed_suppliers": [
+        "BBN130100001"
+      ],
+      "column_mapping": {
+        "cha_id": [
+          "NO RANGKA",
+          "NO. RANGKA"
+        ],
+        "tgl": [
+          "TGL TRANSAKSI",
+          "TANGGAL",
+          "TGL"
+        ],
+        "sup_id": [
+          "SUPPLIER",
+          "KODE SUPPLIER"
+        ],
+        "amt": [
+          "NOMINAL",
+          "DPP"
+        ],
+        "remark": [
+          "KETERANGAN"
+        ]
       }
     }
   ]

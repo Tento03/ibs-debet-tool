@@ -173,6 +173,7 @@ func normalizeAndValidate(rawRows [][]string, branch config.Branch) (*ParseResul
 	// Cari baris header dengan mencocokkan daftar alias kolom di profil (F-01, F-02).
 	headerIdx := -1
 	colIdx := map[string]int{}
+	noColIdx := -1
 	for idx, row := range rawRows {
 		if isRowEmpty(row) {
 			continue
@@ -205,6 +206,9 @@ func normalizeAndValidate(rawRows [][]string, branch config.Branch) (*ParseResul
 		if allReq {
 			headerIdx = idx
 			colIdx = matched
+			if pos, hasNo := headerMap["NO"]; hasNo {
+				noColIdx = pos
+			}
 			break
 		}
 	}
@@ -249,6 +253,16 @@ func normalizeAndValidate(rawRows [][]string, branch config.Branch) (*ParseResul
 		raw := rawRows[rIdx]
 		if isRowEmpty(raw) {
 			continue
+		}
+		// Abaikan baris footer/total bila tabel punya kolom NO dan nilai NO bukan angka positif.
+		if noColIdx >= 0 {
+			noRaw := ""
+			if noColIdx < len(raw) {
+				noRaw = strings.TrimSpace(raw[noColIdx])
+			}
+			if n, err := strconv.Atoi(noRaw); err != nil || n <= 0 {
+				continue
+			}
 		}
 		seq++
 		sourceRow := rIdx + 1
@@ -298,8 +312,10 @@ func normalizeAndValidate(rawRows [][]string, branch config.Branch) (*ParseResul
 		if branch.SubID == 7 || branch.SubID == 203 {
 			rawSub2 := cellAt(raw, colIdx, "sub_id2")
 			if rawSub2 == "" {
-				if branch.SubID == 7 {
-					res.addError(seq, sourceRow, "sub_id2", "sub_id2 wajib diisi untuk sub_id 7 (Hutang Ekspedisi)")
+				if branch.SubID2 > 0 {
+					subID2 = branch.SubID2
+				} else {
+					res.addError(seq, sourceRow, "sub_id2", fmt.Sprintf("sub_id2 wajib diisi untuk sub_id %d", branch.SubID))
 				}
 			} else if utf8.RuneCountInString(rawSub2) > 3 {
 				res.addError(seq, sourceRow, "sub_id2", "sub_id2 maksimal 3 karakter (VARCHAR(3) di InsertSlDcs)")

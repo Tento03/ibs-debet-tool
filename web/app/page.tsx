@@ -10,7 +10,6 @@ type Branch = {
   dcs_prefix: string;
   sub_id: number;
   per_ppn: number;
-  allowed_suppliers: string[];
 };
 
 type Issue = {
@@ -172,25 +171,122 @@ function formatRp(n: number): string {
   return "Rp " + new Intl.NumberFormat("id-ID").format(n);
 }
 
-function statusBadgeClass(status: string): string {
-  switch (status) {
+function formatFileSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function formatStatusLabel(raw: string): string {
+  const s = (raw || "").trim().toLowerCase();
+  if (!s) return "-";
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+
+function statusClass(status: string): string {
+  switch ((status || "").toLowerCase()) {
     case "done":
-      return "badge badge-ok";
+      return "status-text status-ok";
     case "failed":
-      return "badge badge-err";
+    case "error":
+      return "status-text status-err";
     case "skipped":
     case "running":
-      return "badge badge-warn";
+    case "warning":
+      return "status-text status-warn";
     default:
-      return "badge badge-neutral";
+      return "status-text status-neutral";
   }
+}
+
+function StatusText({ value }: { value: string }) {
+  return (
+    <span className={statusClass(value)}>
+      <span className="status-dot" />
+      {formatStatusLabel(value)}
+    </span>
+  );
+}
+
+function paginateItems<T>(items: T[], page: number, pageSize: number): { slice: T[]; totalPages: number; currentPage: number } {
+  const totalPages = Math.max(1, Math.ceil(items.length / pageSize));
+  const currentPage = Math.min(Math.max(1, page), totalPages);
+  const start = (currentPage - 1) * pageSize;
+  return {
+    slice: items.slice(start, start + pageSize),
+    totalPages,
+    currentPage,
+  };
+}
+
+function Pagination({
+  totalItems,
+  pageSize,
+  currentPage,
+  onPageChange,
+}: {
+  totalItems: number;
+  pageSize: number;
+  currentPage: number;
+  onPageChange: (nextPage: number) => void;
+}) {
+  if (totalItems <= pageSize) return null;
+  const totalPages = Math.max(1, Math.ceil(totalItems / pageSize));
+  const safePage = Math.min(Math.max(1, currentPage), totalPages);
+  const start = (safePage - 1) * pageSize + 1;
+  const end = Math.min(totalItems, safePage * pageSize);
+
+  return (
+    <div className="pagination">
+      <span>
+        Menampilkan {start}–{end} dari {new Intl.NumberFormat("id-ID").format(totalItems)} data
+      </span>
+      <div className="pagination-controls">
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={safePage <= 1}
+          onClick={() => onPageChange(1)}
+        >
+          Awal
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={safePage <= 1}
+          onClick={() => onPageChange(safePage - 1)}
+        >
+          Sebelumnya
+        </button>
+        <span className="pagination-page">
+          Hal {safePage} / {totalPages}
+        </span>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={safePage >= totalPages}
+          onClick={() => onPageChange(safePage + 1)}
+        >
+          Berikutnya
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary btn-sm"
+          disabled={safePage >= totalPages}
+          onClick={() => onPageChange(totalPages)}
+        >
+          Akhir
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export default function Home() {
   const [branches, setBranches] = useState<Branch[]>([]);
+  const [selectedBranch, setSelectedBranch] = useState("");
   const [recentJobs, setRecentJobs] = useState<JobSummary[]>([]);
   const [maxBatch, setMaxBatch] = useState(100);
-  const [selectedBranch, setSelectedBranch] = useState("");
   const [operator, setOperator] = useState("");
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -199,9 +295,12 @@ export default function Home() {
   const [activeJob, setActiveJob] = useState<JobSummary | null>(null);
   const [activeBranchMeta, setActiveBranchMeta] = useState<PreviewResponse["branch"] | null>(null);
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
+  const [checkingDB, setCheckingDB] = useState(false);
+  const [checkNote, setCheckNote] = useState<string | null>(null);
+  const [checkIssues, setCheckIssues] = useState<Issue[] | null>(null);
+  const [checkProfile, setCheckProfile] = useState<PreviewResponse["db_profile"] | null>(null);
   const [rows, setRows] = useState<JobRow[]>([]);
   const [statusFilter, setStatusFilter] = useState("");
-  const [showAllRows, setShowAllRows] = useState(false);
   const [loadingRows, setLoadingRows] = useState(false);
 
   const [batchN, setBatchN] = useState(5);
@@ -211,6 +310,16 @@ export default function Home() {
 
   const [reconciliation, setReconciliation] = useState<ReconciliationReport | null>(null);
   const [loadingRec, setLoadingRec] = useState(false);
+
+  // Pagination state per list
+  const [jobsPage, setJobsPage] = useState(1);
+  const [supPage, setSupPage] = useState(1);
+  const [nomPage, setNomPage] = useState(1);
+  const [issuesPage, setIssuesPage] = useState(1);
+  const [outcomesPage, setOutcomesPage] = useState(1);
+  const [rowsPage, setRowsPage] = useState(1);
+  const [recSupPage, setRecSupPage] = useState(1);
+  const [recMismatchPage, setRecMismatchPage] = useState(1);
 
   const loadRecentJobs = useCallback(async () => {
     try {
@@ -232,37 +341,38 @@ export default function Home() {
       if (rowsRes.ok) {
         const rowsJson = await rowsRes.json();
         setRows(rowsJson.rows || []);
+        setRowsPage(1);
       }
     } finally {
       setLoadingRows(false);
     }
   }, []);
 
-  useEffect(() => {
-    fetch("/api/branches")
-      .then(async (res) => {
-        if (!res.ok) throw new Error("Gagal memuat daftar cabang");
-        return (await res.json()) as Branch[];
-      })
-      .then((data) => {
-        setBranches(data);
-        if (data.length > 0) {
-          setSelectedBranch(data[0].name);
-        }
-      })
-      .catch((err) => {
-        setErrorMsg(err instanceof Error ? err.message : "Gagal memuat cabang");
-      });
+  const clearJobView = useCallback(() => {
+    setActiveJob(null);
+    setActiveBranchMeta(null);
+    setPreview(null);
+    setCheckNote(null);
+    setCheckIssues(null);
+    setCheckProfile(null);
+    setRows([]);
+    setLastRun(null);
+    setReconciliation(null);
+    setFile(null);
+    setErrorMsg(null);
     void loadRecentJobs();
   }, [loadRecentJobs]);
 
-  async function openExistingJob(jobID: number) {
+  const openExistingJob = useCallback(async (jobID: number, pushHistory = true) => {
     setErrorMsg(null);
     setPreview(null);
+    setCheckNote(null);
+    setCheckIssues(null);
+    setCheckProfile(null);
     setLastRun(null);
     setReconciliation(null);
     setStatusFilter("");
-    setShowAllRows(false);
+    setRowsPage(1);
     try {
       const res = await fetch(`/api/jobs/${jobID}`);
       const data = await res.json();
@@ -273,21 +383,53 @@ export default function Home() {
       const job = data.job as JobSummary;
       setActiveJob(job);
       setActiveBranchMeta(data.branch || null);
-      setRunOperator(job.created_by);
+      setRunOperator(job.created_by === "IT" ? "" : job.created_by);
+      if (pushHistory && typeof window !== "undefined") {
+        window.history.pushState({ jobId: job.id }, "", `/?job=${job.id}`);
+      }
       await loadJobRows(job.id, "");
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal membuka job");
     }
-  }
+  }, [loadJobRows]);
+
+  useEffect(() => {
+    fetch("/api/branches")
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as Branch[];
+        setBranches(data);
+        if (data.length > 0) {
+          setSelectedBranch(data[0].name);
+        }
+      })
+      .catch(() => {
+        // Abaikan jika gagal memuat daftar profil awal.
+      });
+    void loadRecentJobs();
+    if (typeof window === "undefined") return;
+
+    const initialJobID = Number(new URLSearchParams(window.location.search).get("job"));
+    if (initialJobID > 0) {
+      void openExistingJob(initialJobID, false);
+    }
+
+    const handlePopState = () => {
+      const nextJobID = Number(new URLSearchParams(window.location.search).get("job"));
+      if (nextJobID > 0) {
+        void openExistingJob(nextJobID, false);
+      } else {
+        clearJobView();
+      }
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [loadRecentJobs, openExistingJob, clearJobView]);
 
   async function handleUpload(e: FormEvent) {
     e.preventDefault();
     setErrorMsg(null);
 
-    if (!selectedBranch) {
-      setErrorMsg("Pilih cabang terlebih dahulu.");
-      return;
-    }
     if (!operator.trim()) {
       setErrorMsg("Nama operator wajib diisi (maks 10 karakter).");
       return;
@@ -298,7 +440,9 @@ export default function Home() {
     }
 
     const form = new FormData();
-    form.append("branch", selectedBranch);
+    if (selectedBranch) {
+      form.append("branch", selectedBranch);
+    }
     form.append("operator", operator.trim());
     form.append("file", file);
 
@@ -315,16 +459,25 @@ export default function Home() {
       const p = data as PreviewResponse;
       setPreview(p);
       setActiveBranchMeta(p.branch);
-      setRunOperator(p.created_by);
+      setRunOperator(p.created_by === "IT" ? "" : p.created_by);
+      setCheckNote(null);
+      setCheckIssues(null);
+      setCheckProfile(p.db_profile || null);
       setLastRun(null);
       setReconciliation(null);
       setStatusFilter("");
-      setShowAllRows(false);
+      setSupPage(1);
+      setNomPage(1);
+      setIssuesPage(1);
+      setRowsPage(1);
 
       const jobRes = await fetch(`/api/jobs/${p.job_id}`);
       if (jobRes.ok) {
         const jobJson = await jobRes.json();
         setActiveJob(jobJson.job);
+      }
+      if (typeof window !== "undefined") {
+        window.history.pushState({ jobId: p.job_id }, "", `/?job=${p.job_id}`);
       }
       await loadJobRows(p.job_id, "");
       await loadRecentJobs();
@@ -357,6 +510,7 @@ export default function Home() {
       }
       const runOut = data as RunResult;
       setLastRun(runOut);
+      setOutcomesPage(1);
       if (runOut.job) {
         setActiveJob(runOut.job);
       }
@@ -381,6 +535,8 @@ export default function Home() {
         return;
       }
       setReconciliation(data as ReconciliationReport);
+      setRecSupPage(1);
+      setRecMismatchPage(1);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal memuat rekonsiliasi");
     } finally {
@@ -388,26 +544,58 @@ export default function Home() {
     }
   }
 
-  function resetToUpload() {
-    setActiveJob(null);
-    setActiveBranchMeta(null);
-    setPreview(null);
-    setRows([]);
-    setLastRun(null);
-    setReconciliation(null);
-    setFile(null);
+  async function handleCheckJobDB() {
+    if (!activeJob) return;
     setErrorMsg(null);
-    void loadRecentJobs();
+    setCheckingDB(true);
+    try {
+      const res = await fetch(`/api/jobs/${activeJob.id}/check`, { method: "POST" });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(`[${data?.error?.type || "error"}] ${data?.error?.message || "Gagal cek DB"}`);
+        return;
+      }
+      if (data.job) {
+        setActiveJob(data.job as JobSummary);
+      }
+      setCheckProfile(data.db_profile || null);
+      setCheckIssues(data.issues || []);
+      setIssuesPage(1);
+      setCheckNote(
+        `Cek DB selesai (${data.db_check_status}): ${data.synced_skipped_count || 0} baris yang sudah ada di sl_dcs ditandai Skipped.`
+      );
+      await loadJobRows(activeJob.id, statusFilter);
+      await loadRecentJobs();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mengecek DB");
+    } finally {
+      setCheckingDB(false);
+    }
   }
 
-  const activeBranch = branches.find((b) => b.name === selectedBranch);
-  const displayedRows = showAllRows ? rows : rows.slice(0, 200);
+  function resetToUpload() {
+    clearJobView();
+    if (typeof window !== "undefined" && window.location.search) {
+      window.history.pushState({}, "", "/");
+    }
+  }
+
+  const activeIssues = checkIssues ?? preview?.issues ?? null;
+  const jobsPaged = paginateItems(recentJobs, jobsPage, 8);
+  const supPaged = paginateItems(preview?.supplier_summary || [], supPage, 5);
+  const nomPaged = paginateItems(preview?.nominal_summary || [], nomPage, 5);
+  const issuesPaged = paginateItems(activeIssues || [], issuesPage, 10);
+  const outcomesPaged = paginateItems(lastRun?.outcomes || [], outcomesPage, 10);
+  const rowsPaged = paginateItems(rows, rowsPage, 25);
+  const recSupPaged = paginateItems(reconciliation?.supplier_checks || [], recSupPage, 10);
+  const recMismatchPaged = paginateItems(reconciliation?.note_mismatches || [], recMismatchPage, 10);
 
   return (
     <div className="container">
       <header className="header">
-        <h1>Alat Input Massal Nota Debet IBS Sales</h1>
-        <p>PRD v0.2 — Unggah, Preview, Eksekusi Batch Bertahap (InsertSlDcs), &amp; Rekonsiliasi</p>
+        <div>
+          <h1>Alat Input Nota Debet IBS Sales</h1>
+        </div>
       </header>
 
       {errorMsg && <div className="alert alert-err">{errorMsg}</div>}
@@ -415,30 +603,26 @@ export default function Home() {
       {!activeJob ? (
         <>
           <section className="card">
-            <h2 className="card-title">1. Unggah File CSV / Excel</h2>
+            <h2 className="card-title">1. Unggah File Sumber</h2>
             <form onSubmit={handleUpload}>
-              <div className="form-grid">
-                <div className="field">
-                  <label htmlFor="branch">Cabang / Profil</label>
-                  <select
-                    id="branch"
-                    value={selectedBranch}
-                    onChange={(e) => setSelectedBranch(e.target.value)}
-                  >
-                    {branches.map((b) => (
-                      <option key={b.name} value={b.name}>
-                        {b.label || b.name} ({b.database})
-                      </option>
-                    ))}
-                  </select>
-                  {activeBranch && (
-                    <small>
-                      Host: {activeBranch.host} · sub_id: {activeBranch.sub_id} · per_ppn:{" "}
-                      {activeBranch.per_ppn}% · prefix: {activeBranch.dcs_prefix}
-                    </small>
-                  )}
-                </div>
-
+              <div className="form-grid" style={{ marginBottom: 14 }}>
+                {branches.length > 1 && (
+                  <div className="field">
+                    <label htmlFor="branch">Jenis Nota / Profil</label>
+                    <select
+                      id="branch"
+                      value={selectedBranch}
+                      onChange={(e) => setSelectedBranch(e.target.value)}
+                    >
+                      {branches.map((b) => (
+                        <option key={b.name} value={b.name}>
+                          {b.label || b.name}
+                        </option>
+                      ))}
+                    </select>
+                    <small>Mengunci sub_id, tarif PPN, supplier, dan pemetaan kolom.</small>
+                  </div>
+                )}
                 <div className="field">
                   <label htmlFor="operator">Nama Operator (create_by)</label>
                   <input
@@ -447,22 +631,26 @@ export default function Home() {
                     maxLength={10}
                     value={operator}
                     onChange={(e) => setOperator(e.target.value)}
-                    placeholder="mis. budi (maks 10 huruf)"
+                    placeholder="mis. IT (maks 10 huruf)"
                     required
                   />
-                  <small>{operator.trim().length}/10 karakter</small>
+                  <small>{operator.trim().length}/10 karakter · dicatat ke create_by di IBS.</small>
                 </div>
+              </div>
 
-                <div className="field">
-                  <label htmlFor="file">File Sumber (.csv / .xlsx)</label>
-                  <input
-                    id="file"
-                    type="file"
-                    accept=".csv,.xlsx"
-                    onChange={(e) => setFile(e.target.files?.[0] || null)}
-                    required
-                  />
-                  <small>Header terdeteksi otomatis sesuai profil cabang.</small>
+              <div className="upload-box">
+                <label htmlFor="file">Pilih File CSV atau Excel (.csv / .xlsx)</label>
+                <input
+                  id="file"
+                  type="file"
+                  accept=".csv,.xlsx"
+                  onChange={(e) => setFile(e.target.files?.[0] || null)}
+                  required
+                />
+                <div className="upload-meta">
+                  {file
+                    ? `File terpilih: ${file.name} (${formatFileSize(file.size)})`
+                    : "Baris header dan kolom wajib dideteksi otomatis sesuai profil konfigurasi."}
                 </div>
               </div>
 
@@ -476,12 +664,14 @@ export default function Home() {
 
           {recentJobs.length > 0 && (
             <section className="card">
-              <h2 className="card-title">Riwayat Job di SQLite ({recentJobs.length})</h2>
+              <div className="card-header">
+                <h2 className="card-title">Riwayat Job di SQLite ({recentJobs.length})</h2>
+              </div>
               <div className="table-wrap">
                 <table>
                   <thead>
                     <tr>
-                      <th>Job</th>
+                      <th>No</th>
                       <th>File</th>
                       <th>Cabang</th>
                       <th>Status</th>
@@ -491,13 +681,13 @@ export default function Home() {
                     </tr>
                   </thead>
                   <tbody>
-                    {recentJobs.map((j) => (
+                    {jobsPaged.slice.map((j, idx) => (
                       <tr key={j.id}>
-                        <td className="mono">#{j.id}</td>
+                        <td>{(jobsPaged.currentPage - 1) * 8 + idx + 1}</td>
                         <td>{j.file_name}</td>
                         <td className="mono">{j.branch_profile}</td>
                         <td>
-                          <span className={statusBadgeClass(j.status)}>{j.status}</span>
+                          <StatusText value={j.status} />
                         </td>
                         <td className="num mono">
                           {j.counts.done} / {j.counts.pending} / {j.counts.failed} / {j.counts.skipped}
@@ -505,8 +695,7 @@ export default function Home() {
                         <td className="num">{formatRp(j.expected_total)}</td>
                         <td>
                           <button
-                            className="btn btn-secondary"
-                            style={{ padding: "5px 10px", fontSize: "0.82rem" }}
+                            className="btn btn-ghost btn-sm"
                             type="button"
                             onClick={() => openExistingJob(j.id)}
                           >
@@ -518,20 +707,38 @@ export default function Home() {
                   </tbody>
                 </table>
               </div>
+              <Pagination
+                totalItems={recentJobs.length}
+                pageSize={8}
+                currentPage={jobsPaged.currentPage}
+                onPageChange={setJobsPage}
+              />
             </section>
           )}
         </>
       ) : (
         <>
           <section className="card">
-            <div className="actions" style={{ justifyContent: "space-between", marginBottom: 14 }}>
-              <h2 className="card-title" style={{ marginBottom: 0 }}>
-                2. Job #{activeJob.id} — {activeJob.file_name}
+            <div className="card-header">
+              <h2 className="card-title">
+                2. Preview &amp; Ringkasan — {activeJob.file_name}
               </h2>
-              <button className="btn btn-secondary" type="button" onClick={resetToUpload}>
-                Kembali / Unggah File Lain
-              </button>
+              <div className="actions">
+                <button
+                  className="btn btn-ghost btn-sm"
+                  type="button"
+                  onClick={handleCheckJobDB}
+                  disabled={checkingDB || activeJob.counts.pending === 0}
+                >
+                  {checkingDB ? "Mengecek DB..." : "Cek & Sinkronkan dari DB (SELECT)"}
+                </button>
+                <button className="btn btn-secondary btn-sm" type="button" onClick={resetToUpload}>
+                  Kembali / Unggah File Lain
+                </button>
+              </div>
             </div>
+
+            {checkNote && <div className="alert alert-ok">{checkNote}</div>}
 
             <div className="target-banner">
               <strong>
@@ -540,15 +747,18 @@ export default function Home() {
               </strong>
               <span>
                 {activeJob.expected_rows} baris · total {formatRp(activeJob.expected_total)} · per_ppn{" "}
-                {activeJob.per_ppn}% · operator awal: {activeJob.created_by} · status job:{" "}
-                <b>{activeJob.status}</b>
+                {activeJob.per_ppn}% · operator awal: {activeJob.created_by} · status:{" "}
+                <b>{formatStatusLabel(activeJob.status)}</b>
               </span>
-              {preview?.db_profile && (
+              {(checkProfile || preview?.db_profile) && (
                 <span style={{ display: "block", marginTop: 4 }}>
-                  DB terdeteksi: host <code className="mono">{preview.db_profile.host}</code> · DB{" "}
-                  <code className="mono">{preview.db_profile.database}</code> · calon dcs_id
-                  berikutnya:{" "}
-                  <code className="mono">{preview.db_profile.next_dcs_id || "(belum terbaca)"}</code>
+                  DB terdeteksi: host{" "}
+                  <code className="mono">{(checkProfile || preview?.db_profile)?.host}</code> · DB{" "}
+                  <code className="mono">{(checkProfile || preview?.db_profile)?.database}</code> · calon
+                  dcs_id berikutnya:{" "}
+                  <code className="mono">
+                    {(checkProfile || preview?.db_profile)?.next_dcs_id || "(belum terbaca)"}
+                  </code>
                 </span>
               )}
             </div>
@@ -567,7 +777,7 @@ export default function Home() {
                   <div className="alert alert-warn">
                     <strong>Peringatan file pernah diunggah:</strong> file dengan hash{" "}
                     <span className="mono">{preview.file_hash.slice(0, 12)}…</span> sudah tercatat
-                    sebelumnya pada job #{preview.previous_job_ids?.join(", #")}.
+                    sebelumnya pada riwayat job.
                   </div>
                 )}
               </>
@@ -610,14 +820,16 @@ export default function Home() {
                     <table>
                       <thead>
                         <tr>
+                          <th>No</th>
                           <th>Supplier</th>
                           <th className="num">Baris</th>
                           <th className="num">Total amt</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {preview.supplier_summary.map((s) => (
+                        {supPaged.slice.map((s, idx) => (
                           <tr key={s.sup_id}>
+                            <td>{(supPaged.currentPage - 1) * 5 + idx + 1}</td>
                             <td className="mono">{s.sup_id}</td>
                             <td className="num">{s.count}</td>
                             <td className="num">{formatRp(s.total_amt)}</td>
@@ -626,6 +838,12 @@ export default function Home() {
                       </tbody>
                     </table>
                   </div>
+                  <Pagination
+                    totalItems={preview.supplier_summary.length}
+                    pageSize={5}
+                    currentPage={supPaged.currentPage}
+                    onPageChange={setSupPage}
+                  />
                 </div>
 
                 <div>
@@ -634,14 +852,16 @@ export default function Home() {
                     <table>
                       <thead>
                         <tr>
+                          <th>No</th>
                           <th className="num">Nominal (amt)</th>
                           <th className="num">Baris</th>
                           <th className="num">Total</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {preview.nominal_summary.map((n) => (
+                        {nomPaged.slice.map((n, idx) => (
                           <tr key={n.amt}>
+                            <td>{(nomPaged.currentPage - 1) * 5 + idx + 1}</td>
                             <td className="num">{formatRp(n.amt)}</td>
                             <td className="num">{n.count}</td>
                             <td className="num">{formatRp(n.total_amt)}</td>
@@ -650,53 +870,61 @@ export default function Home() {
                       </tbody>
                     </table>
                   </div>
+                  <Pagination
+                    totalItems={preview.nominal_summary.length}
+                    pageSize={5}
+                    currentPage={nomPaged.currentPage}
+                    onPageChange={setNomPage}
+                  />
                 </div>
               </div>
             )}
           </section>
 
-          {preview && (
+          {activeIssues !== null && (
             <section className="card">
               <h3 className="card-title">
-                Daftar Masalah Preview ({preview.issues ? preview.issues.length : 0})
+                Daftar Masalah ({activeIssues.length})
               </h3>
-              {!preview.issues || preview.issues.length === 0 ? (
+              {activeIssues.length === 0 ? (
                 <p style={{ color: "var(--muted)", fontSize: "0.9rem" }}>
-                  Tidak ada masalah yang terdeteksi saat preview.
+                  Tidak ada masalah yang terdeteksi.
                 </p>
               ) : (
-                <div className="table-wrap">
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Level</th>
-                        <th>Seq</th>
-                        <th>Baris File</th>
-                        <th>Kolom</th>
-                        <th>Pesan</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {preview.issues.map((iss, i) => (
-                        <tr key={i}>
-                          <td>
-                            <span
-                              className={`badge ${
-                                iss.level === "error" ? "badge-err" : "badge-warn"
-                              }`}
-                            >
-                              {iss.level}
-                            </span>
-                          </td>
-                          <td>{iss.seq || "-"}</td>
-                          <td>{iss.source_row || "-"}</td>
-                          <td className="mono">{iss.field || "-"}</td>
-                          <td style={{ whiteSpace: "normal" }}>{iss.message}</td>
+                <>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Level</th>
+                          <th>No</th>
+                          <th>Baris File</th>
+                          <th>Kolom</th>
+                          <th>Pesan</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {issuesPaged.slice.map((iss, i) => (
+                          <tr key={i}>
+                            <td>
+                              <StatusText value={iss.level} />
+                            </td>
+                            <td>{iss.seq || "-"}</td>
+                            <td>{iss.source_row || "-"}</td>
+                            <td className="mono">{iss.field || "-"}</td>
+                            <td style={{ whiteSpace: "normal" }}>{iss.message}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                  <Pagination
+                    totalItems={activeIssues.length}
+                    pageSize={10}
+                    currentPage={issuesPaged.currentPage}
+                    onPageChange={setIssuesPage}
+                  />
+                </>
               )}
             </section>
           )}
@@ -717,20 +945,8 @@ export default function Home() {
                     required
                   />
                   <small>
-                    Maks {maxBatch} baris/klik. Batch pertama disarankan 5–10 baris lalu cek di ERP.
+                    Maks {maxBatch} baris/klik.
                   </small>
-                </div>
-                <div className="field">
-                  <label htmlFor="runOp">Operator sesi (create_by)</label>
-                  <input
-                    id="runOp"
-                    type="text"
-                    maxLength={10}
-                    value={runOperator}
-                    onChange={(e) => setRunOperator(e.target.value)}
-                    required
-                  />
-                  <small>{runOperator.trim().length}/10 karakter</small>
                 </div>
               </div>
               <div className="actions">
@@ -742,8 +958,8 @@ export default function Home() {
                   {runningBatch
                     ? "Menjalankan Batch..."
                     : activeJob.counts.pending === 0
-                    ? "Tidak ada baris pending"
-                    : `Input ${batchN} baris berikutnya (Batch #${activeJob.next_batch_no})`}
+                      ? "Tidak Ada Baris Pending"
+                      : `Input ${batchN} Baris Berikutnya (Batch #${activeJob.next_batch_no})`}
                 </button>
               </div>
             </form>
@@ -751,73 +967,79 @@ export default function Home() {
             {lastRun && (
               <div style={{ marginTop: 16 }}>
                 <div className={lastRun.stopped_on_error ? "alert alert-err" : "alert alert-ok"}>
-                  <strong>Batch #{lastRun.batch_no}:</strong> dieksekusi {lastRun.executed_n} · done{" "}
-                  {lastRun.ok_n} · skipped {lastRun.skipped_n} · failed {lastRun.failed_n}
+                  <strong>Batch #{lastRun.batch_no}:</strong> dieksekusi {lastRun.executed_n} · Done{" "}
+                  {lastRun.ok_n} · Skipped {lastRun.skipped_n} · Failed {lastRun.failed_n}
                   {lastRun.stopped_on_error && (
                     <div style={{ marginTop: 4 }}>
-                      Berhenti [{lastRun.stop_error_type}]: {lastRun.stop_reason}
+                      Berhenti [{formatStatusLabel(lastRun.stop_error_type || "")}]: {lastRun.stop_reason}
                     </div>
                   )}
                 </div>
 
                 {lastRun.outcomes.length > 0 && (
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Seq</th>
-                          <th>cha_id</th>
-                          <th className="num">amt</th>
-                          <th>Status</th>
-                          <th>dcs_id</th>
-                          <th className="num">@dpp</th>
-                          <th className="num">@tax</th>
-                          <th>Keterangan / @cErr</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {lastRun.outcomes.map((o) => (
-                          <tr key={o.seq}>
-                            <td>{o.seq}</td>
-                            <td className="mono">{o.cha_id}</td>
-                            <td className="num">{formatRp(o.amt)}</td>
-                            <td>
-                              <span className={statusBadgeClass(o.status)}>{o.status}</span>
-                            </td>
-                            <td className="mono">{o.dcs_id || "-"}</td>
-                            <td className="num mono">{o.dpp_out || "-"}</td>
-                            <td className="num mono">{o.tax_out || "-"}</td>
-                            <td style={{ whiteSpace: "normal" }}>{o.err_msg || "-"}</td>
+                  <>
+                    <div className="table-wrap">
+                      <table>
+                        <thead>
+                          <tr>
+                            <th>No</th>
+                            <th>cha_id</th>
+                            <th className="num">amt</th>
+                            <th>Status</th>
+                            <th>dcs_id</th>
+                            <th className="num">@dpp</th>
+                            <th className="num">@tax</th>
+                            <th>Keterangan / @cErr</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody>
+                          {outcomesPaged.slice.map((o) => (
+                            <tr key={o.seq}>
+                              <td>{o.seq}</td>
+                              <td className="mono">{o.cha_id}</td>
+                              <td className="num">{formatRp(o.amt)}</td>
+                              <td>
+                                <StatusText value={o.status} />
+                              </td>
+                              <td className="mono">{o.dcs_id || "-"}</td>
+                              <td className="num mono">{o.dpp_out || "-"}</td>
+                              <td className="num mono">{o.tax_out || "-"}</td>
+                              <td style={{ whiteSpace: "normal" }}>{o.err_msg || "-"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <Pagination
+                      totalItems={lastRun.outcomes.length}
+                      pageSize={10}
+                      currentPage={outcomesPaged.currentPage}
+                      onPageChange={setOutcomesPage}
+                    />
+                  </>
                 )}
               </div>
             )}
           </section>
 
           <section className="card">
-            <div className="actions" style={{ justifyContent: "space-between", marginBottom: 14 }}>
-              <h2 className="card-title" style={{ marginBottom: 0 }}>
-                4. Laporan &amp; Rekonsiliasi
-              </h2>
+            <div className="card-header">
+              <h2 className="card-title">4. Laporan &amp; Rekonsiliasi</h2>
               <div className="actions">
                 <button
-                  className="btn btn-secondary"
+                  className="btn btn-secondary btn-sm"
                   type="button"
                   onClick={handleReconcile}
                   disabled={loadingRec}
                 >
-                  {loadingRec ? "Memeriksa DB..." : "Jalankan Rekonsiliasi (SELECT)"}
+                  {loadingRec ? "Memeriksa DB..." : "Jalankan Rekonsiliasi"}
                 </button>
                 <a
-                  className="btn btn-primary"
+                  className="btn btn-primary btn-sm"
                   href={`/api/jobs/${activeJob.id}/report.xlsx`}
                   style={{ textDecoration: "none" }}
                 >
-                  Unduh Laporan Excel (.xlsx)
+                  Unduh Laporan Excel
                 </a>
               </div>
             </div>
@@ -858,6 +1080,7 @@ export default function Home() {
                       <table>
                         <thead>
                           <tr>
+                            <th>No</th>
                             <th>Supplier</th>
                             <th className="num">Saldo Awal</th>
                             <th className="num">DPP Done Job</th>
@@ -867,8 +1090,9 @@ export default function Home() {
                           </tr>
                         </thead>
                         <tbody>
-                          {reconciliation.supplier_checks.map((sc) => (
+                          {recSupPaged.slice.map((sc, idx) => (
                             <tr key={sc.sup_id}>
+                              <td>{(recSupPaged.currentPage - 1) * 10 + idx + 1}</td>
                               <td className="mono">{sc.sup_id}</td>
                               <td className="num">{formatRp(sc.saldo_awal)}</td>
                               <td className="num">{formatRp(sc.done_dpp_total)}</td>
@@ -880,6 +1104,12 @@ export default function Home() {
                         </tbody>
                       </table>
                     </div>
+                    <Pagination
+                      totalItems={reconciliation.supplier_checks.length}
+                      pageSize={10}
+                      currentPage={recSupPaged.currentPage}
+                      onPageChange={setRecSupPage}
+                    />
                   </div>
                 )}
 
@@ -887,12 +1117,18 @@ export default function Home() {
                   <div className="alert alert-err">
                     <strong>Ketidakcocokan sl_dcs ({reconciliation.note_mismatches.length}):</strong>
                     <ul style={{ marginTop: 6, paddingLeft: 18 }}>
-                      {reconciliation.note_mismatches.map((m, i) => (
+                      {recMismatchPaged.slice.map((m, i) => (
                         <li key={i}>
-                          Seq {m.seq} ({m.dcs_id}): {m.reason}
+                          No {m.seq} ({m.dcs_id}): {m.reason}
                         </li>
                       ))}
                     </ul>
+                    <Pagination
+                      totalItems={reconciliation.note_mismatches.length}
+                      pageSize={10}
+                      currentPage={recMismatchPaged.currentPage}
+                      onPageChange={setRecMismatchPage}
+                    />
                   </div>
                 )}
               </div>
@@ -900,24 +1136,22 @@ export default function Home() {
           </section>
 
           <section className="card">
-            <div className="actions" style={{ justifyContent: "space-between", marginBottom: 12 }}>
-              <h3 className="card-title" style={{ marginBottom: 0 }}>
-                Daftar Baris SQLite ({rows.length} baris)
+            <div className="card-header">
+              <h3 className="card-title">
+                Daftar Baris SQLite ({new Intl.NumberFormat("id-ID").format(rows.length)} baris)
               </h3>
               <div className="actions">
                 {["", "pending", "done", "failed", "skipped"].map((st) => (
                   <button
                     key={st || "all"}
                     type="button"
-                    className={`btn ${statusFilter === st ? "btn-primary" : "btn-secondary"}`}
-                    style={{ padding: "6px 10px", fontSize: "0.8rem" }}
+                    className={`btn btn-sm ${statusFilter === st ? "btn-primary" : "btn-secondary"}`}
                     onClick={() => {
                       setStatusFilter(st);
-                      setShowAllRows(false);
                       void loadJobRows(activeJob.id, st);
                     }}
                   >
-                    {st || "Semua"}
+                    {st ? formatStatusLabel(st) : "Semua"}
                   </button>
                 ))}
               </div>
@@ -931,7 +1165,7 @@ export default function Home() {
                   <table>
                     <thead>
                       <tr>
-                        <th>Seq</th>
+                        <th>No</th>
                         <th>Status</th>
                         <th>dcs_id</th>
                         <th>Tanggal</th>
@@ -943,11 +1177,11 @@ export default function Home() {
                       </tr>
                     </thead>
                     <tbody>
-                      {displayedRows.map((r) => (
+                      {rowsPaged.slice.map((r) => (
                         <tr key={r.id}>
                           <td>{r.seq}</td>
                           <td>
-                            <span className={statusBadgeClass(r.status)}>{r.status}</span>
+                            <StatusText value={r.status} />
                           </td>
                           <td className="mono">{r.dcs_id || "-"}</td>
                           <td className="mono">{r.row?.tgl || "-"}</td>
@@ -963,17 +1197,12 @@ export default function Home() {
                     </tbody>
                   </table>
                 </div>
-                {rows.length > 200 && !showAllRows && (
-                  <div style={{ marginTop: 12 }}>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => setShowAllRows(true)}
-                    >
-                      Tampilkan semua {rows.length} baris
-                    </button>
-                  </div>
-                )}
+                <Pagination
+                  totalItems={rows.length}
+                  pageSize={25}
+                  currentPage={rowsPage}
+                  onPageChange={setRowsPage}
+                />
               </>
             )}
           </section>

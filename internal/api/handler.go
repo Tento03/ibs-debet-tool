@@ -56,6 +56,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/jobs", h.handleCreateJob)
 	mux.HandleFunc("GET /api/jobs/{id}", h.handleGetJob)
 	mux.HandleFunc("GET /api/jobs/{id}/rows", h.handleGetJobRows)
+	mux.HandleFunc("POST /api/jobs/{id}/check", h.handleCheckJobDB)
 	mux.HandleFunc("POST /api/jobs/{id}/run", h.handleRunJob)
 	mux.HandleFunc("GET /api/jobs/{id}/reconciliation", h.handleReconciliation)
 	mux.HandleFunc("GET /api/jobs/{id}/report.xlsx", h.handleReportXLSX)
@@ -104,8 +105,11 @@ func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	if branchName == "" {
 		branchName = strings.TrimSpace(r.FormValue("cabang"))
 	}
+	if branchName == "" && len(h.cfg.Branches) > 0 {
+		branchName = h.cfg.Branches[0].Name
+	}
 	if branchName == "" {
-		writeError(w, http.StatusBadRequest, "validation", "cabang wajib dipilih")
+		writeError(w, http.StatusBadRequest, "validation", "profil cabang belum dikonfigurasi")
 		return
 	}
 	branch, ok := h.cfg.Branch(branchName)
@@ -116,8 +120,7 @@ func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 
 	operator := strings.TrimSpace(r.FormValue("operator"))
 	if operator == "" {
-		writeError(w, http.StatusBadRequest, "validation", "nama operator wajib diisi")
-		return
+		operator = "IT"
 	}
 	if utf8.RuneCountInString(operator) > 10 {
 		writeError(w, http.StatusBadRequest, "validation", "nama operator maksimal 10 karakter (F-14)")
@@ -157,7 +160,7 @@ func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// F-04: cek baca-saja ke DB IBS (profil/prefix GetId, ms_sup, ms_sl_car, & duplikat sl_dcs).
-	dbCheckStatus, dbProfile, dbIssues := h.runReadOnlyDBChecks(r, branch, parsed.Rows)
+	dbCheckStatus, dbProfile, dbIssues, _ := h.runReadOnlyDBChecks(r, branch, parsed.Rows)
 	for _, iss := range dbIssues {
 		if iss.Level == "error" {
 			parsed.HasErrors = true
@@ -227,13 +230,13 @@ func (h *Handler) handleCreateJob(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, rows []ibs.Row) (string, *ibs.ProfileInfo, []importer.Issue) {
+func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, rows []ibs.Row) (string, *ibs.ProfileInfo, []importer.Issue, map[int]string) {
 	if branch.Host == "" || branch.Host == "ISI_HOST" || branch.Database == "" || branch.Database == "ISI_NAMA_DATABASE" {
 		return "skipped_unconfigured", nil, []importer.Issue{{
 			Level:   "warning",
 			Field:   "db_check",
 			Message: "Cek baca-saja ke DB IBS dilewati: host/database profil cabang belum diisi.",
-		}}
+		}}, nil
 	}
 
 	adapter, err := h.newAdapter(branch)
@@ -242,11 +245,12 @@ func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, row
 			Level:   "warning",
 			Field:   "db_check",
 			Message: fmt.Sprintf("Gagal membuka koneksi baca-saja ke DB IBS: %v", err),
-		}}
+		}}, nil
 	}
 	defer func() { _ = adapter.Close() }()
 
 	var issues []importer.Issue
+	existingBySeq := map[int]string{}
 
 	// F-10 preview: cocokkan hostname/database & preview prefix dcs_id dari GetId (baca-saja).
 	var profilePtr *ibs.ProfileInfo
@@ -285,14 +289,14 @@ func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, row
 				Level:   "warning",
 				Field:   "db_check",
 				Message: "Cek baca-saja ke DB IBS dilewati: query sl_dcs/ms_sup menunggu verifikasi salinan database.",
-			})
+			}), existingBySeq
 		}
 		if err != nil {
 			return "skipped_error", profilePtr, append(issues, importer.Issue{
 				Level:   "warning",
 				Field:   "db_check",
 				Message: fmt.Sprintf("Gagal cek supplier di DB IBS: %v", err),
-			})
+			}), existingBySeq
 		}
 		if !ok {
 			issues = append(issues, importer.Issue{
@@ -348,16 +352,17 @@ func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, row
 				Level:   "warning",
 				Field:   "db_check",
 				Message: "Cek duplikat sl_dcs dilewati: struktur sl_dcs menunggu verifikasi salinan database.",
-			})
+			}), existingBySeq
 		}
 		if err != nil {
 			return "skipped_error", profilePtr, append(issues, importer.Issue{
 				Level:   "warning",
 				Field:   "db_check",
 				Message: fmt.Sprintf("Gagal cek duplikat sl_dcs: %v", err),
-			})
+			}), existingBySeq
 		}
 		if len(existing) > 0 {
+			existingBySeq[row.Seq] = existing[0]
 			issues = append(issues, importer.Issue{
 				Seq:     row.Seq,
 				Level:   "warning",
@@ -367,7 +372,80 @@ func (h *Handler) runReadOnlyDBChecks(r *http.Request, branch config.Branch, row
 		}
 	}
 
-	return "checked", profilePtr, issues
+	return "checked", profilePtr, issues, existingBySeq
+}
+
+// handleCheckJobDB mengecek ulang baris pending di SQLite ke DB IBS (hanya SELECT) dan menandai baris yang sudah ada di sl_dcs sebagai skipped.
+func (h *Handler) handleCheckJobDB(w http.ResponseWriter, r *http.Request) {
+	jobID, ok := parseJobID(w, r)
+	if !ok {
+		return
+	}
+	job, err := h.store.GetJob(r.Context(), jobID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "validation", "job tidak ditemukan")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "system", fmt.Sprintf("gagal mengambil job: %v", err))
+		return
+	}
+	branch, exists := h.cfg.Branch(job.BranchProfile)
+	if !exists {
+		writeError(w, http.StatusBadRequest, "validation", fmt.Sprintf("profil cabang %q tidak ditemukan", job.BranchProfile))
+		return
+	}
+
+	pendingRows, err := h.store.ListJobRows(r.Context(), jobID, "pending")
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "system", fmt.Sprintf("gagal mengambil baris pending: %v", err))
+		return
+	}
+	ibsRows := make([]ibs.Row, 0, len(pendingRows))
+	rowBySeq := make(map[int]store.JobRow, len(pendingRows))
+	for _, jr := range pendingRows {
+		ibsRows = append(ibsRows, jr.Row)
+		rowBySeq[jr.Seq] = jr
+	}
+
+	dbCheckStatus, dbProfile, dbIssues, existingBySeq := h.runReadOnlyDBChecks(r, branch, ibsRows)
+	hasErrors := false
+	for _, iss := range dbIssues {
+		if iss.Level == "error" {
+			hasErrors = true
+			break
+		}
+	}
+
+	syncedSkipped := 0
+	for seq, dcsID := range existingBySeq {
+		if jr, ok := rowBySeq[seq]; ok {
+			if err := h.store.MarkRowSkipped(r.Context(), jr.ID, dcsID, fmt.Sprintf("sudah ada di sl_dcs (%s)", dcsID), 0, "cek-db"); err != nil {
+				writeError(w, http.StatusInternalServerError, "system", fmt.Sprintf("gagal sinkronisasi status skipped: %v", err))
+				return
+			}
+			syncedSkipped++
+		}
+	}
+	if syncedSkipped > 0 {
+		_, _ = h.store.RefreshJobStatus(r.Context(), jobID)
+		job, _ = h.store.GetJob(r.Context(), jobID)
+	}
+
+	statusLabel := "lolos pengecekan alat"
+	if hasErrors {
+		statusLabel = "ada masalah — periksa daftar masalah"
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"job":                  job,
+		"db_check_status":      dbCheckStatus,
+		"db_profile":           dbProfile,
+		"status_label":         statusLabel,
+		"has_errors":           hasErrors,
+		"synced_skipped_count": syncedSkipped,
+		"issues":               dbIssues,
+	})
 }
 
 func (h *Handler) handleGetJob(w http.ResponseWriter, r *http.Request) {

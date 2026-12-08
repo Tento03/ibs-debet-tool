@@ -40,6 +40,7 @@ type Branch struct {
 	PasswordEnv      string                 `json:"password_env"`
 	DcsPrefix        string                 `json:"dcs_prefix"`
 	SubID            int                    `json:"sub_id"`
+	SubID2           int                    `json:"sub_id2,omitempty"`
 	PerPPN           float64                `json:"per_ppn"`
 	AllowedSuppliers []string               `json:"allowed_suppliers"`
 	ColumnMapping    map[string]ColumnNames `json:"column_mapping"`

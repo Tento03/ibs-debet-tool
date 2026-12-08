@@ -222,3 +222,69 @@ func TestCreateJobPreview_MissingCarAndWrongPrefix(t *testing.T) {
 		t.Fatalf("diharapkan 1 error prefix + 1 warning ms_sl_car, didapat: %+v", resp)
 	}
 }
+
+func TestCreateJob_DefaultsBranchAndOperator(t *testing.T) {
+	fake := ibs.NewFake()
+	mux := newTestHandler(t, fake)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("file", "kf.csv")
+	_, _ = fw.Write([]byte("NO RANGKA,TANGGAL,SUPPLIER,NOMINAL,KETERANGAN\nMHK001,2026-01-15,INT130100044,113000,Unit 1\n"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload tanpa branch/operator gagal: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCheckJobDBSyncsExistingSlDcs(t *testing.T) {
+	fake := ibs.NewFake()
+	mux := newTestHandler(t, fake)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	_ = mw.WriteField("operator", "tento")
+	fw, _ := mw.CreateFormFile("file", "kf.csv")
+	_, _ = fw.Write([]byte("NO RANGKA,TANGGAL,SUPPLIER,NOMINAL,KETERANGAN\nMHK001,2026-01-15,INT130100044,113000,Unit 1\nMHK002,2026-01-16,INT130100044,113000,Unit 2\n"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload gagal: %d %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		JobID int64 `json:"job_id"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &created)
+
+	// Simulasikan MHK001 sudah terinput di sl_dcs sebelumnya.
+	fake.Notes[ibs.Key{ChaID: "MHK001", SupID: "INT130100044", SubID: 8, Amt: 113000}] = []string{"DC-2613000001"}
+
+	chkReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/jobs/%d/check", created.JobID), nil)
+	chkRec := httptest.NewRecorder()
+	mux.ServeHTTP(chkRec, chkReq)
+	if chkRec.Code != http.StatusOK {
+		t.Fatalf("check gagal: %d %s", chkRec.Code, chkRec.Body.String())
+	}
+	var chkResp struct {
+		SyncedSkipped int `json:"synced_skipped_count"`
+		Job           struct {
+			Counts struct {
+				Pending int `json:"pending"`
+				Skipped int `json:"skipped"`
+			} `json:"counts"`
+		} `json:"job"`
+	}
+	_ = json.Unmarshal(chkRec.Body.Bytes(), &chkResp)
+	if chkResp.SyncedSkipped != 1 || chkResp.Job.Counts.Pending != 1 || chkResp.Job.Counts.Skipped != 1 {
+		t.Fatalf("sinkronisasi cek DB salah: %+v", chkResp)
+	}
+}

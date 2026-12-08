@@ -123,3 +123,62 @@ func TestParseCSV_InsertSlDcsFieldLimits(t *testing.T) {
 		t.Fatalf("diharapkan error panjang cha_id dan remark, didapat: %+v", res.Issues)
 	}
 }
+
+func TestParseCSV_ProfileDefaultSubID2(t *testing.T) {
+	b := config.Branch{
+		Name:             "TANGERANG_KIRIM_UNIT",
+		SubID:            7,
+		SubID2:           1,
+		PerPPN:           0,
+		AllowedSuppliers: []string{"EXP130100025"},
+		ColumnMapping: map[string]config.ColumnNames{
+			"cha_id": {"NO RANGKA"},
+			"tgl":    {"TGL TRANSAKSI"},
+			"sup_id": {"SUPPLIER"},
+			"amt":    {"Harga Kirim (DPP)"},
+			"remark": {"KETERANGAN"},
+		},
+	}
+	csvData := "NO RANGKA,TGL TRANSAKSI,SUPPLIER,Harga Kirim (DPP),KETERANGAN\n" +
+		"MHMFE74EJTK032661,46343,EXP130100025 - PT. MULTI JAYA INDOTAMA,18200000,KIRIM UNIT\n"
+
+	res, err := Parse("kirim.csv", []byte(csvData), b)
+	if err != nil {
+		t.Fatalf("Parse gagal: %v", err)
+	}
+	if res.HasErrors {
+		t.Fatalf("tidak diharapkan error, didapat: %+v", res.Issues)
+	}
+	if res.Rows[0].SubID != 7 || res.Rows[0].SubID2 != 1 {
+		t.Fatalf("sub_id/sub_id2 default profil tidak terpasang: %+v", res.Rows[0])
+	}
+}
+
+func TestParseCSV_SkipsFooterWithoutNumericNoAndRequiresSubID2For203(t *testing.T) {
+	b := config.Branch{
+		Name:             "BBN_203",
+		SubID:            203,
+		AllowedSuppliers: []string{"BBN130100001"},
+		ColumnMapping: map[string]config.ColumnNames{
+			"cha_id": {"NO RANGKA"},
+			"tgl":    {"TGL TRANSAKSI"},
+			"sup_id": {"SUPPLIER"},
+			"amt":    {"NOMINAL"},
+			"remark": {"KETERANGAN"},
+		},
+	}
+	csvData := "NO,NO RANGKA,TGL TRANSAKSI,SUPPLIER,NOMINAL,KETERANGAN\n" +
+		"1,MHK001,2026-11-01,BBN130100001,6317000,SELISIH NOTICE\n" +
+		",TOTAL,,,6317000,\n"
+
+	res, err := Parse("bbn.csv", []byte(csvData), b)
+	if err != nil {
+		t.Fatalf("Parse gagal: %v", err)
+	}
+	if res.ExpectedRows != 1 {
+		t.Fatalf("baris footer TOTAL seharusnya diabaikan, ExpectedRows=%d", res.ExpectedRows)
+	}
+	if !res.HasErrors {
+		t.Fatal("sub_id 203 tanpa sub_id2 seharusnya menghasilkan error validasi")
+	}
+}
