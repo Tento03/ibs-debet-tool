@@ -288,3 +288,52 @@ func TestCheckJobDBSyncsExistingSlDcs(t *testing.T) {
 		t.Fatalf("sinkronisasi cek DB salah: %+v", chkResp)
 	}
 }
+
+func TestDeleteJobAPI_AllowedAndBlocked(t *testing.T) {
+	fake := ibs.NewFake()
+	mux := newTestHandler(t, fake)
+
+	upload := func() int64 {
+		var body bytes.Buffer
+		mw := multipart.NewWriter(&body)
+		_ = mw.WriteField("operator", "tento")
+		fw, _ := mw.CreateFormFile("file", "kf.csv")
+		_, _ = fw.Write([]byte("NO RANGKA,TANGGAL,SUPPLIER,NOMINAL,KETERANGAN\nMHK001,2026-01-15,INT130100044,113000,Unit 1\n"))
+		_ = mw.Close()
+		req := httptest.NewRequest(http.MethodPost, "/api/jobs", &body)
+		req.Header.Set("Content-Type", mw.FormDataContentType())
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		var out struct {
+			JobID int64 `json:"job_id"`
+		}
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return out.JobID
+	}
+
+	id1 := upload()
+	delRec := httptest.NewRecorder()
+	mux.ServeHTTP(delRec, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/jobs/%d", id1), nil))
+	if delRec.Code != http.StatusOK {
+		t.Fatalf("DELETE previewed job gagal: %d %s", delRec.Code, delRec.Body.String())
+	}
+	getRec := httptest.NewRecorder()
+	mux.ServeHTTP(getRec, httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/jobs/%d", id1), nil))
+	if getRec.Code != http.StatusNotFound {
+		t.Fatalf("job yang sudah dihapus seharusnya 404, didapat %d", getRec.Code)
+	}
+
+	id2 := upload()
+	runReq := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/jobs/%d/run", id2), bytes.NewBufferString(`{"n":1,"operator":"tento"}`))
+	runReq.Header.Set("Content-Type", "application/json")
+	runRec := httptest.NewRecorder()
+	mux.ServeHTTP(runRec, runReq)
+	if runRec.Code != http.StatusOK {
+		t.Fatalf("run gagal: %d %s", runRec.Code, runRec.Body.String())
+	}
+	delRec2 := httptest.NewRecorder()
+	mux.ServeHTTP(delRec2, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/jobs/%d", id2), nil))
+	if delRec2.Code != http.StatusConflict {
+		t.Fatalf("DELETE job yang sudah done seharusnya 409, didapat %d: %s", delRec2.Code, delRec2.Body.String())
+	}
+}

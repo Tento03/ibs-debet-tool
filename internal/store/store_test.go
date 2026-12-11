@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -98,5 +99,36 @@ func TestCreatePreviewJobAndQuery(t *testing.T) {
 	}
 	if status != "done" {
 		t.Fatalf("status job diharapkan done, didapat %q", status)
+	}
+}
+
+func TestDeleteUnstartedJobGuard(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	ctx := context.Background()
+	rows := []ibs.Row{{Seq: 1, Tgl: "2026-01-15", SupID: "INT130100044", SubID: 8, ChaID: "MHK001", Amt: 113000}}
+	id1, err := s.CreatePreviewJob(ctx, CreateJobParams{FileName: "a.csv", FileHash: "h1", BranchProfile: "TANGERANG", ExpectedRows: 1, ExpectedTotal: 113000, CreatedBy: "tento"}, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.DeleteUnstartedJob(ctx, id1); err != nil {
+		t.Fatalf("job previewed seharusnya boleh dihapus: %v", err)
+	}
+	if _, err := s.GetJob(ctx, id1); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("job seharusnya sudah terhapus, didapat: %v", err)
+	}
+
+	id2, err := s.CreatePreviewJob(ctx, CreateJobParams{FileName: "b.csv", FileHash: "h2", BranchProfile: "TANGERANG", ExpectedRows: 1, ExpectedTotal: 113000, CreatedBy: "tento"}, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotRows, _ := s.ListJobRows(ctx, id2, "")
+	_ = s.MarkRowDone(ctx, gotRows[0].ID, ibs.Result{DcsID: "DC-2613000001"})
+	if _, err := s.DeleteUnstartedJob(ctx, id2); !errors.Is(err, ErrJobHasExecutedRows) {
+		t.Fatalf("job dengan baris done harus ditolak, didapat: %v", err)
 	}
 }

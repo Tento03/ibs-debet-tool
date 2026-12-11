@@ -10,7 +10,10 @@ import (
 	"ibs-debet-tool/internal/ibs"
 )
 
-var ErrNotFound = errors.New("data tidak ditemukan")
+var (
+	ErrNotFound           = errors.New("data tidak ditemukan")
+	ErrJobHasExecutedRows = errors.New("job sudah memiliki baris done/running dan tidak boleh dihapus")
+)
 
 type CreateJobParams struct {
 	FileName      string
@@ -356,4 +359,32 @@ func (s *Store) RefreshJobStatus(ctx context.Context, jobID int64) (string, erro
 		return "", err
 	}
 	return nextStatus, nil
+}
+
+// DeleteUnstartedJob menghapus job dari SQLite hanya bila belum ada baris done atau running.
+func (s *Store) DeleteUnstartedJob(ctx context.Context, jobID int64) (*JobDetail, error) {
+	j, err := s.GetJob(ctx, jobID)
+	if err != nil {
+		return nil, err
+	}
+	if j.Counts.Done > 0 || j.Counts.Running > 0 {
+		return nil, ErrJobHasExecutedRows
+	}
+
+	tx, err := s.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM job_rows WHERE job_id = ?`, jobID); err != nil {
+		return nil, err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM jobs WHERE id = ?`, jobID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return j, nil
 }

@@ -55,6 +55,7 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/jobs", h.handleListJobs)
 	mux.HandleFunc("POST /api/jobs", h.handleCreateJob)
 	mux.HandleFunc("GET /api/jobs/{id}", h.handleGetJob)
+	mux.HandleFunc("DELETE /api/jobs/{id}", h.handleDeleteJob)
 	mux.HandleFunc("GET /api/jobs/{id}/rows", h.handleGetJobRows)
 	mux.HandleFunc("POST /api/jobs/{id}/check", h.handleCheckJobDB)
 	mux.HandleFunc("POST /api/jobs/{id}/run", h.handleRunJob)
@@ -477,6 +478,33 @@ func (h *Handler) handleGetJob(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"job":    job,
 		"branch": branchMeta,
+	})
+}
+
+func (h *Handler) handleDeleteJob(w http.ResponseWriter, r *http.Request) {
+	jobID, ok := parseJobID(w, r)
+	if !ok {
+		return
+	}
+	deleted, err := h.store.DeleteUnstartedJob(r.Context(), jobID)
+	if errors.Is(err, store.ErrNotFound) {
+		writeError(w, http.StatusNotFound, "validation", "job tidak ditemukan")
+		return
+	}
+	if errors.Is(err, store.ErrJobHasExecutedRows) {
+		writeError(w, http.StatusConflict, "validation", err.Error())
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "system", fmt.Sprintf("gagal menghapus job: %v", err))
+		return
+	}
+	h.appendLog(deleted.CreatedBy, deleted.BranchProfile, "job_deleted", &jobID, map[string]any{
+		"file_name": deleted.FileName,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"deleted": true,
+		"job_id":  jobID,
 	})
 }
 

@@ -303,13 +303,14 @@ export default function Home() {
   const [statusFilter, setStatusFilter] = useState("");
   const [loadingRows, setLoadingRows] = useState(false);
 
-  const [batchN, setBatchN] = useState(5);
+  const [batchN, setBatchN] = useState("5");
   const [runOperator, setRunOperator] = useState("");
   const [runningBatch, setRunningBatch] = useState(false);
   const [lastRun, setLastRun] = useState<RunResult | null>(null);
 
   const [reconciliation, setReconciliation] = useState<ReconciliationReport | null>(null);
   const [loadingRec, setLoadingRec] = useState(false);
+  const [deletingJobID, setDeletingJobID] = useState<number | null>(null);
 
   // Pagination state per list
   const [jobsPage, setJobsPage] = useState(1);
@@ -573,6 +574,27 @@ export default function Home() {
     }
   }
 
+  async function handleDeleteJob(j: JobSummary) {
+    if (!window.confirm(`Hapus riwayat job "${j.file_name}" dari SQLite?`)) {
+      return;
+    }
+    setErrorMsg(null);
+    setDeletingJobID(j.id);
+    try {
+      const res = await fetch(`/api/jobs/${j.id}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) {
+        setErrorMsg(`[${data?.error?.type || "error"}] ${data?.error?.message || "Gagal menghapus job"}`);
+        return;
+      }
+      await loadRecentJobs();
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Gagal menghapus job");
+    } finally {
+      setDeletingJobID(null);
+    }
+  }
+
   function resetToUpload() {
     clearJobView();
     if (typeof window !== "undefined" && window.location.search) {
@@ -650,7 +672,7 @@ export default function Home() {
                 <div className="upload-meta">
                   {file
                     ? `File terpilih: ${file.name} (${formatFileSize(file.size)})`
-                    : "Baris header dan kolom wajib dideteksi otomatis sesuai profil konfigurasi."}
+                    : ""}
                 </div>
               </div>
 
@@ -673,7 +695,7 @@ export default function Home() {
                     <tr>
                       <th>No</th>
                       <th>File</th>
-                      <th>Cabang</th>
+
                       <th>Status</th>
                       <th className="num">Done / Pending / Failed / Skipped</th>
                       <th className="num">Total</th>
@@ -685,7 +707,7 @@ export default function Home() {
                       <tr key={j.id}>
                         <td>{(jobsPaged.currentPage - 1) * 8 + idx + 1}</td>
                         <td>{j.file_name}</td>
-                        <td className="mono">{j.branch_profile}</td>
+
                         <td>
                           <StatusText value={j.status} />
                         </td>
@@ -694,13 +716,25 @@ export default function Home() {
                         </td>
                         <td className="num">{formatRp(j.expected_total)}</td>
                         <td>
-                          <button
-                            className="btn btn-ghost btn-sm"
-                            type="button"
-                            onClick={() => openExistingJob(j.id)}
-                          >
-                            Buka
-                          </button>
+                          <div className="actions">
+                            <button
+                              className="btn btn-ghost btn-sm"
+                              type="button"
+                              onClick={() => openExistingJob(j.id)}
+                            >
+                              Buka
+                            </button>
+                            {j.counts.done === 0 && j.counts.running === 0 && (
+                              <button
+                                className="btn btn-danger-ghost btn-sm"
+                                type="button"
+                                disabled={deletingJobID === j.id}
+                                onClick={() => handleDeleteJob(j)}
+                              >
+                                {deletingJobID === j.id ? "Menghapus..." : "Hapus"}
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
@@ -937,11 +971,14 @@ export default function Home() {
                   <label htmlFor="batchN">Jumlah baris per batch (n)</label>
                   <input
                     id="batchN"
-                    type="number"
-                    min={1}
-                    max={maxBatch}
+                    type="text"
+                    inputMode="numeric"
                     value={batchN}
-                    onChange={(e) => setBatchN(Number(e.target.value))}
+                    onChange={(e) => {
+                      const clean = e.target.value.replace(/\D/g, "").replace(/^0+(?=\d)/, "");
+                      setBatchN(clean);
+                    }}
+                    placeholder="mis. 5"
                     required
                   />
                   <small>
@@ -953,13 +990,13 @@ export default function Home() {
                 <button
                   className="btn btn-primary"
                   type="submit"
-                  disabled={runningBatch || activeJob.counts.pending === 0}
+                  disabled={runningBatch || activeJob.counts.pending === 0 || Number(batchN) < 1 || Number(batchN) > maxBatch}
                 >
                   {runningBatch
                     ? "Menjalankan Batch..."
                     : activeJob.counts.pending === 0
                       ? "Tidak Ada Baris Pending"
-                      : `Input ${batchN} Baris Berikutnya (Batch #${activeJob.next_batch_no})`}
+                      : `Input ${Number(batchN) || 0} Baris Berikutnya (Batch #${activeJob.next_batch_no})`}
                 </button>
               </div>
             </form>

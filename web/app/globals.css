@@ -221,6 +221,17 @@ body {
   border-color: #93c5fd;
 }
 
+.btn-danger-ghost {
+  background: transparent;
+  color: var(--err-text);
+  border-color: var(--border-strong);
+}
+
+.btn-danger-ghost:hover:not(:disabled) {
+  background: var(--err-bg);
+  border-color: var(--err-border);
+}
+
 .btn:disabled {
   opacity: 0.5;
   cursor: not-allowed;
