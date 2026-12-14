@@ -61,10 +61,17 @@ func (h *Handler) Register(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/jobs/{id}/run", h.handleRunJob)
 	mux.HandleFunc("GET /api/jobs/{id}/reconciliation", h.handleReconciliation)
 	mux.HandleFunc("GET /api/jobs/{id}/report.xlsx", h.handleReportXLSX)
+	mux.HandleFunc("GET /api/jobs/{id}/progress", h.handleProgress)
 }
 
 func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *Handler) handleProgress(w http.ResponseWriter, r *http.Request) {
+	if jobID, ok := parseJobID(w, r); ok {
+		writeJSON(w, http.StatusOK, h.runner.Progress(jobID))
+	}
 }
 
 // Daftar profil cabang TANPA password (PRD bagian 7 & F-05).

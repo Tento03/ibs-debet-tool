@@ -251,6 +251,18 @@ func (m *MySQL) InsertSlDcs(ctx context.Context, r Row, createBy string) (Result
 	if outID == "" {
 		return Result{CErr: "prosedur InsertSlDcs selesai tanpa mengisi @id (cek sbm_sys.instance/sy_id)"}, nil
 	}
+
+	// Lengkapi kolom cetak & validasi sl_dcs sesuai standar data IBS (diisi nama operator, bukan SYS-CAN).
+	if _, err := conn.ExecContext(
+		ctx,
+		`UPDATE sl_dcs
+		 SET cnt_print = 1, print_use_id = ?, print_dt = NOW(), valid_use_id = ?, valid_dt = NOW()
+		 WHERE dcs_id = ?`,
+		createBy, createBy, outID,
+	); err != nil {
+		return Result{}, fmt.Errorf("nota %s terinput tetapi gagal mengisi print/validasi sl_dcs: %w", outID, err)
+	}
+
 	return Result{
 		DcsID: outID,
 		DPP:   outDPP,

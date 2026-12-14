@@ -39,8 +39,10 @@ type Runner struct {
 	store      *store.Store
 	newAdapter AdapterFactory
 
-	mu           sync.Mutex
-	branchLocks  map[string]*sync.Mutex
+	mu          sync.Mutex
+	branchLocks map[string]*sync.Mutex
+
+	progress sync.Map
 }
 
 func New(cfg *config.Config, st *store.Store, factory AdapterFactory) *Runner {
@@ -69,14 +71,14 @@ func (r *Runner) branchMutex(branchName string) *sync.Mutex {
 }
 
 type BatchRowOutcome struct {
-	Seq     int    `json:"seq"`
-	ChaID   string `json:"cha_id"`
-	Amt     int64  `json:"amt"`
-	Status  string `json:"status"`
-	DcsID   string `json:"dcs_id,omitempty"`
-	DPPOut  string `json:"dpp_out,omitempty"`
-	TaxOut  string `json:"tax_out,omitempty"`
-	ErrMsg  string `json:"err_msg,omitempty"`
+	Seq    int    `json:"seq"`
+	ChaID  string `json:"cha_id"`
+	Amt    int64  `json:"amt"`
+	Status string `json:"status"`
+	DcsID  string `json:"dcs_id,omitempty"`
+	DPPOut string `json:"dpp_out,omitempty"`
+	TaxOut string `json:"tax_out,omitempty"`
+	ErrMsg string `json:"err_msg,omitempty"`
 }
 
 type RunResult struct {
@@ -92,6 +94,13 @@ type RunResult struct {
 	StopErrorType  string            `json:"stop_error_type,omitempty"`
 	Outcomes       []BatchRowOutcome `json:"outcomes"`
 	Job            *store.JobDetail  `json:"job"`
+}
+
+func (r *Runner) Progress(jobID int64) Progress {
+	if v, ok := r.progress.Load(jobID); ok {
+		return v.(Progress)
+	}
+	return Progress{}
 }
 
 // RunBatch mengeksekusi n baris pending berikutnya secara sinkron (F-07..F-14).
@@ -184,7 +193,9 @@ func (r *Runner) RunBatch(ctx context.Context, jobID int64, n int, operator stri
 		Outcomes:   make([]BatchRowOutcome, 0, len(pendingRows)),
 	}
 
-	for _, row := range pendingRows {
+	defer r.progress.Delete(jobID)
+	for i, row := range pendingRows {
+		r.progress.Store(jobID, Progress{Running: true, Done: i, Total: len(pendingRows)})
 		out.ExecutedN++
 
 		// F-08: cek ulang ke sl_dcs sebelum menulis.
@@ -205,12 +216,8 @@ func (r *Runner) RunBatch(ctx context.Context, jobID int64, n int, operator stri
 			}
 			out.SkippedN++
 			out.Outcomes = append(out.Outcomes, BatchRowOutcome{
-				Seq:    row.Seq,
-				ChaID:  row.ChaID,
-				Amt:    row.Amt,
-				Status: "skipped",
-				DcsID:  existing[0],
-				ErrMsg: reason,
+				Seq: row.Seq, ChaID: row.ChaID, Amt: row.Amt,
+				Status: "skipped", DcsID: existing[0], ErrMsg: reason,
 			})
 			continue
 		}
@@ -225,16 +232,13 @@ func (r *Runner) RunBatch(ctx context.Context, jobID int64, n int, operator stri
 
 		res, err := adapter.InsertSlDcs(ctx, row.Row, operator)
 		if err != nil {
-			// Koneksi putus / error sistem: biarkan baris tetap running agar batch berikutnya mengecek sl_dcs (F-13).
+			// Error sistem: biarkan running agar batch berikutnya mengecek sl_dcs (F-13).
 			out.StoppedOnError = true
 			out.StopErrorType = "system"
 			out.StopReason = fmt.Sprintf("error koneksi/sistem pada seq %d: %v", row.Seq, err)
 			out.Outcomes = append(out.Outcomes, BatchRowOutcome{
-				Seq:    row.Seq,
-				ChaID:  row.ChaID,
-				Amt:    row.Amt,
-				Status: "running",
-				ErrMsg: err.Error(),
+				Seq: row.Seq, ChaID: row.ChaID, Amt: row.Amt,
+				Status: "running", ErrMsg: err.Error(),
 			})
 			break
 		}
@@ -251,11 +255,8 @@ func (r *Runner) RunBatch(ctx context.Context, jobID int64, n int, operator stri
 			out.StopErrorType = "procedure"
 			out.StopReason = res.CErr
 			out.Outcomes = append(out.Outcomes, BatchRowOutcome{
-				Seq:    row.Seq,
-				ChaID:  row.ChaID,
-				Amt:    row.Amt,
-				Status: "failed",
-				ErrMsg: res.CErr,
+				Seq: row.Seq, ChaID: row.ChaID, Amt: row.Amt,
+				Status: "failed", ErrMsg: res.CErr,
 			})
 			// F-12: berhenti di error pertama.
 			break
@@ -269,13 +270,8 @@ func (r *Runner) RunBatch(ctx context.Context, jobID int64, n int, operator stri
 		}
 		out.OkN++
 		out.Outcomes = append(out.Outcomes, BatchRowOutcome{
-			Seq:    row.Seq,
-			ChaID:  row.ChaID,
-			Amt:    row.Amt,
-			Status: "done",
-			DcsID:  res.DcsID,
-			DPPOut: res.DPP,
-			TaxOut: res.Tax,
+			Seq: row.Seq, ChaID: row.ChaID, Amt: row.Amt,
+			Status: "done", DcsID: res.DcsID, DPPOut: res.DPP, TaxOut: res.Tax,
 		})
 	}
 
@@ -353,46 +349,52 @@ func (r *Runner) captureInitialBalances(ctx context.Context, adapter ibs.Adapter
 }
 
 type NoteMismatch struct {
-	Seq      int    `json:"seq"`
-	DcsID    string `json:"dcs_id"`
-	Reason   string `json:"reason"`
+	Seq    int    `json:"seq"`
+	DcsID  string `json:"dcs_id"`
+	Reason string `json:"reason"`
 }
 
 type CarBalanceCheck struct {
-	ChaID        string  `json:"cha_id"`
-	NoteCount    int     `json:"note_count"`
-	ExpectedDPP  float64 `json:"expected_dpp"`
-	DBAmtOthers  float64 `json:"db_amt_others"`
-	FoundInDB    bool    `json:"found_in_db"`
-	Diff         float64 `json:"diff"`
+	ChaID       string  `json:"cha_id"`
+	NoteCount   int     `json:"note_count"`
+	ExpectedDPP float64 `json:"expected_dpp"`
+	DBAmtOthers float64 `json:"db_amt_others"`
+	FoundInDB   bool    `json:"found_in_db"`
+	Diff        float64 `json:"diff"`
 }
 
 type SupplierBalanceCheck struct {
-	SupID               string  `json:"sup_id"`
-	SaldoAwal           float64 `json:"saldo_awal"`
-	DoneDPPTotal        float64 `json:"done_dpp_total"`
-	ExpectedSaldoAkhir  float64 `json:"expected_saldo_akhir"`
-	DBSaldoSekarang     float64 `json:"db_saldo_sekarang"`
-	Diff                float64 `json:"diff"`
+	SupID              string  `json:"sup_id"`
+	SaldoAwal          float64 `json:"saldo_awal"`
+	DoneDPPTotal       float64 `json:"done_dpp_total"`
+	ExpectedSaldoAkhir float64 `json:"expected_saldo_akhir"`
+	DBSaldoSekarang    float64 `json:"db_saldo_sekarang"`
+	Diff               float64 `json:"diff"`
 }
 
 type ReconciliationReport struct {
-	JobID            int64                  `json:"job_id"`
-	ExpectedRows     int                    `json:"expected_rows"`
-	ExpectedTotal    int64                  `json:"expected_total"`
-	DoneRows         int                    `json:"done_rows"`
-	DoneTotalAmt     int64                  `json:"done_total_amt"`
-	PendingRows      int                    `json:"pending_rows"`
-	FailedRows       int                    `json:"failed_rows"`
-	SkippedRows      int                    `json:"skipped_rows"`
-	FileDoneMatch    bool                   `json:"file_done_match"`
-	DBChecked        bool                   `json:"db_checked"`
-	DBCheckNote      string                 `json:"db_check_note,omitempty"`
-	NotesChecked     int                    `json:"notes_checked"`
-	NotesMatched     int                    `json:"notes_matched"`
-	NoteMismatches   []NoteMismatch         `json:"note_mismatches"`
-	CarChecks        []CarBalanceCheck      `json:"car_checks"`
-	SupplierChecks   []SupplierBalanceCheck `json:"supplier_checks"`
+	JobID          int64                  `json:"job_id"`
+	ExpectedRows   int                    `json:"expected_rows"`
+	ExpectedTotal  int64                  `json:"expected_total"`
+	DoneRows       int                    `json:"done_rows"`
+	DoneTotalAmt   int64                  `json:"done_total_amt"`
+	PendingRows    int                    `json:"pending_rows"`
+	FailedRows     int                    `json:"failed_rows"`
+	SkippedRows    int                    `json:"skipped_rows"`
+	FileDoneMatch  bool                   `json:"file_done_match"`
+	DBChecked      bool                   `json:"db_checked"`
+	DBCheckNote    string                 `json:"db_check_note,omitempty"`
+	NotesChecked   int                    `json:"notes_checked"`
+	NotesMatched   int                    `json:"notes_matched"`
+	NoteMismatches []NoteMismatch         `json:"note_mismatches"`
+	CarChecks      []CarBalanceCheck      `json:"car_checks"`
+	SupplierChecks []SupplierBalanceCheck `json:"supplier_checks"`
+}
+
+type Progress struct {
+	Running bool `json:"running"`
+	Done    int  `json:"done"`
+	Total   int  `json:"total"`
 }
 
 // Reconcile menjalankan 4 pemeriksaan baca-saja F-15.
