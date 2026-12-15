@@ -7,7 +7,7 @@ const mono = IBM_Plex_Mono({ subsets: ["latin"], weight: ["400"], variable: "--f
 
 export const metadata: Metadata = {
   title: "Alat Input Nota Debet IBS Sales",
-  description: "Alat internal untuk unggah, preview, eksekusi batch, dan rekonsiliasi nota debet IBS Sales.",
+  description: "Alat internal untuk unggah, preview, eksekusi batch, dan verifikasi nota debet IBS Sales.",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {

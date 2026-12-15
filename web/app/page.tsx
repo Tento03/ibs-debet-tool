@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { BatchPicker, Modal, Tab } from "./ui";
+import { BatchPicker, Modal, Steps, Tab } from "./ui";
 
 type Branch = {
   name: string;
@@ -303,7 +303,7 @@ export default function Home() {
   const [statusFilter, setStatusFilter] = useState("");
   const [loadingRows, setLoadingRows] = useState(false);
 
-  const [batchN, setBatchN] = useState("5");
+  const [batchN, setBatchN] = useState("50");
   const [runOperator, setRunOperator] = useState("");
   const [runningBatch, setRunningBatch] = useState(false);
   const [lastRun, setLastRun] = useState<RunResult | null>(null);
@@ -311,6 +311,7 @@ export default function Home() {
   const [reconciliation, setReconciliation] = useState<ReconciliationReport | null>(null);
   const [loadingRec, setLoadingRec] = useState(false);
   const [deletingJobID, setDeletingJobID] = useState<number | null>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
 
   // Pagination state per list
   const [jobsPage, setJobsPage] = useState(1);
@@ -479,6 +480,7 @@ export default function Home() {
       }
 
       const p = data as PreviewResponse;
+      setUploadOpen(false);
       setPreview(p);
       setTab("periksa");
       setStale(false);
@@ -574,7 +576,7 @@ export default function Home() {
       const res = await fetch(`/api/jobs/${activeJob.id}/reconciliation`);
       const data = await res.json();
       if (!res.ok) {
-        setErrorMsg(`[${data?.error?.type || "error"}] ${data?.error?.message || "Gagal rekonsiliasi"}`);
+        setErrorMsg(`[${data?.error?.type || "error"}] ${data?.error?.message || "Gagal verifikasi"} `);
         return;
       }
       setReconciliation(data as ReconciliationReport);
@@ -583,7 +585,7 @@ export default function Home() {
       setCheckedAt(new Date().toLocaleString("id-ID"));
       setRecMismatchPage(1);
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal memuat rekonsiliasi");
+      setErrorMsg(err instanceof Error ? err.message : "Gagal memuat hasil verifikasi");
     } finally {
       setLoadingRec(false);
     }
@@ -617,7 +619,7 @@ export default function Home() {
   }
 
   async function handleDeleteJob(j: JobSummary) {
-    if (!window.confirm(`Hapus riwayat job "${j.file_name}" dari SQLite?`)) {
+    if (!window.confirm(`Hapus riwayat "${j.file_name}"?`)) {
       return;
     }
     setErrorMsg(null);
@@ -671,6 +673,7 @@ export default function Home() {
   const counts = activeJob?.counts;
   const limit = Math.min(maxBatch, counts?.pending || 0);
   const n = Number(batchN);
+  const nextTotal = rows.filter((r) => r.status === "pending").slice(0, n).reduce((t, r) => t + r.amt, 0);
   const host = activeBranchMeta?.host || "-";
   const database = activeBranchMeta?.database || "-";
   const rec = reconciliation;
@@ -692,133 +695,157 @@ export default function Home() {
       </header>
 
       {errorMsg && <div className="alert alert-err">{errorMsg}</div>}
-
+      <Steps
+        current={activeJob ? ["periksa", "input", "rekon"].indexOf(tab) + 1 : 0}
+        items={[
+          { label: "Riwayat", done: !!activeJob, disabled: runningBatch },
+          { label: "Periksa", done: !!activeJob && !hasErrors, disabled: !activeJob },
+          { label: "Input", done: !!counts && counts.pending === 0 && counts.running === 0, disabled: !activeJob },
+          { label: "Verifikasi", done: verdict?.[0] === "ok", disabled: !activeJob },
+        ]}
+        onSelect={(i) => (i === 0 ? resetToUpload() : setTab((["periksa", "input", "rekon"] as const)[i - 1]))}
+      />
       {!activeJob ? (
         <>
           <section className="card">
-            <h2 className="card-title">1. Unggah File Sumber</h2>
-            <form onSubmit={handleUpload}>
-              <div className="form-grid" style={{ marginBottom: 14 }}>
-                {branches.length > 1 && (
-                  <div className="field">
-                    <label htmlFor="branch">Jenis Nota / Profil</label>
-                    <select
-                      id="branch"
-                      value={selectedBranch}
-                      onChange={(e) => setSelectedBranch(e.target.value)}
-                    >
-                      {branches.map((b) => (
-                        <option key={b.name} value={b.name}>
-                          {b.label || b.name}
-                        </option>
+            <div className="card-header">
+              <h2 className="card-title">Riwayat Unggahan &amp; Input ({recentJobs.length})</h2>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  setErrorMsg(null);
+                  setUploadOpen(true);
+                }}
+              >
+                + Unggah File
+              </button>
+            </div>
+            {recentJobs.length === 0 ? (
+              <p style={{ color: "var(--muted)", fontSize: "0.9rem" }}>
+                Belum ada riwayat unggahan. Klik <strong>+ Unggah File</strong> untuk memulai.
+              </p>
+            ) : (
+              <>
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>No</th>
+                        <th>File</th>
+                        <th>Status</th>
+                        <th className="num">Progres</th>
+                        <th className="num">Total</th>
+                        <th>Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {jobsPaged.slice.map((j, idx) => (
+                        <tr key={j.id}>
+                          <td>{(jobsPaged.currentPage - 1) * 8 + idx + 1}</td>
+                          <td>{j.file_name}</td>
+                          <td>
+                            <StatusText value={j.status} />
+                          </td>
+                          <td className="num mono">
+                            {j.counts.done} dari {j.counts.total}{j.counts.failed > 0 && `, ${j.counts.failed} gagal`}
+                          </td>
+                          <td className="num">{formatRp(j.expected_total)}</td>
+                          <td>
+                            <div className="actions">
+                              <button
+                                className="btn btn-ghost btn-sm"
+                                type="button"
+                                onClick={() => openExistingJob(j.id)}
+                              >
+                                Buka
+                              </button>
+                              {j.counts.done === 0 && j.counts.running === 0 && (
+                                <button
+                                  className="btn btn-danger-ghost btn-sm"
+                                  type="button"
+                                  disabled={deletingJobID === j.id}
+                                  onClick={() => handleDeleteJob(j)}
+                                >
+                                  {deletingJobID === j.id ? "Menghapus..." : "Hapus"}
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
                       ))}
-                    </select>
-                    <small>Mengunci sub_id, tarif PPN, supplier, dan pemetaan kolom.</small>
-                  </div>
-                )}
-                <div className="field">
-                  <label htmlFor="operator">Nama Operator (create_by)</label>
-                  <input
-                    id="operator"
-                    type="text"
-                    maxLength={10}
-                    value={operator}
-                    onChange={(e) => setOperator(e.target.value)}
-                    placeholder="mis. IT (maks 10 huruf)"
-                    required
-                  />
-                  <small>{operator.trim().length}/10 karakter · dicatat ke create_by di IBS.</small>
+                    </tbody>
+                  </table>
                 </div>
-              </div>
-
-              <div className="upload-box">
-                <label htmlFor="file">Pilih File CSV atau Excel (.csv / .xlsx)</label>
-                <input
-                  id="file"
-                  type="file"
-                  accept=".csv,.xlsx"
-                  onChange={(e) => setFile(e.target.files?.[0] || null)}
-                  required
+                <Pagination
+                  totalItems={recentJobs.length}
+                  pageSize={8}
+                  currentPage={jobsPaged.currentPage}
+                  onPageChange={setJobsPage}
                 />
-                <div className="upload-meta">
-                  {file
-                    ? `File terpilih: ${file.name} (${formatFileSize(file.size)})`
-                    : ""}
-                </div>
-              </div>
-
-              <div className="actions">
-                <button className="btn btn-primary" type="submit" disabled={submitting}>
-                  {submitting ? "Memproses..." : "Unggah & Preview"}
-                </button>
-              </div>
-            </form>
+              </>
+            )}
           </section>
 
-          {recentJobs.length > 0 && (
-            <section className="card">
-              <div className="card-header">
-                <h2 className="card-title">Riwayat Job di SQLite ({recentJobs.length})</h2>
-              </div>
-              <div className="table-wrap">
-                <table>
-                  <thead>
-                    <tr>
-                      <th>No</th>
-                      <th>File</th>
+          {uploadOpen && (
+            <Modal title="Unggah File Sumber" onClose={() => setUploadOpen(false)}>
+              <form onSubmit={handleUpload}>
+                <div className="form-grid" style={{ marginBottom: 14 }}>
+                  {branches.length > 1 && (
+                    <div className="field">
+                      <label htmlFor="branch">Jenis Nota / Profil</label>
+                      <select
+                        id="branch"
+                        value={selectedBranch}
+                        onChange={(e) => setSelectedBranch(e.target.value)}
+                      >
+                        {branches.map((b) => (
+                          <option key={b.name} value={b.name}>
+                            {b.label || b.name}
+                          </option>
+                        ))}
+                      </select>
+                      <small>Mengunci kode hutang, tarif PPN, supplier, dan pemetaan kolom.</small>
+                    </div>
+                  )}
+                  <div className="field">
+                    <label htmlFor="operator">Nama Operator</label>
+                    <input
+                      id="operator"
+                      type="text"
+                      maxLength={10}
+                      value={operator}
+                      onChange={(e) => setOperator(e.target.value)}
+                      placeholder="mis. budi (maks 10 huruf)"
+                      required
+                    />
+                    <small>{operator.trim().length}/10 karakter · dicatat pada nota debet.</small>
+                  </div>
+                </div>
 
-                      <th>Status</th>
-                      <th className="num">Progres</th>
-                      <th className="num">Total</th>
-                      <th>Aksi</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {jobsPaged.slice.map((j, idx) => (
-                      <tr key={j.id}>
-                        <td>{(jobsPaged.currentPage - 1) * 8 + idx + 1}</td>
-                        <td>{j.file_name}</td>
+                <div className="upload-box">
+                  <label htmlFor="file">Pilih File CSV atau Excel (.csv / .xlsx)</label>
+                  <input
+                    id="file"
+                    type="file"
+                    accept=".csv,.xlsx"
+                    onChange={(e) => setFile(e.target.files?.[0] || null)}
+                    required
+                  />
+                  <div className="upload-meta">
+                    {file
+                      ? `File terpilih: ${file.name} (${formatFileSize(file.size)})`
+                      : ""}
+                  </div>
+                </div>
 
-                        <td>
-                          <StatusText value={j.status} />
-                        </td>
-                        <td className="num mono">
-                          {j.counts.done} dari {j.counts.total}{j.counts.failed > 0 && `, ${j.counts.failed} gagal`}
-                        </td>
-                        <td className="num">{formatRp(j.expected_total)}</td>
-                        <td>
-                          <div className="actions">
-                            <button
-                              className="btn btn-ghost btn-sm"
-                              type="button"
-                              onClick={() => openExistingJob(j.id)}
-                            >
-                              Buka
-                            </button>
-                            {j.counts.done === 0 && j.counts.running === 0 && (
-                              <button
-                                className="btn btn-danger-ghost btn-sm"
-                                type="button"
-                                disabled={deletingJobID === j.id}
-                                onClick={() => handleDeleteJob(j)}
-                              >
-                                {deletingJobID === j.id ? "Menghapus..." : "Hapus"}
-                              </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              <Pagination
-                totalItems={recentJobs.length}
-                pageSize={8}
-                currentPage={jobsPaged.currentPage}
-                onPageChange={setJobsPage}
-              />
-            </section>
+                <div className="actions">
+                  <button className="btn btn-primary" type="submit" disabled={submitting}>
+                    {submitting ? "Memproses..." : "Unggah & Periksa"}
+                  </button>
+                </div>
+              </form>
+            </Modal>
           )}
         </>
       ) : (
@@ -831,13 +858,6 @@ export default function Home() {
             <p>Menulis ke <strong>{host} / {database}</strong> ({activeBranchMeta?.label || activeJob.branch_profile})</p>
             <progress max={counts!.total} value={counts!.done} />
             <p>{counts!.done} dari {counts!.total} selesai, {counts!.pending} pending, {counts!.failed} gagal, {counts!.skipped} dilewati. Total {formatRp(activeJob.expected_total)}</p>
-            <div className="tabs" role="tablist">
-              {([["periksa", "Periksa"], ["input", "Input"], ["rekon", "Rekonsiliasi"]] as const).map(([id, label]) => (
-                <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-                  {label}{id === "periksa" && !!activeIssues?.length && ` (${activeIssues.length})`}
-                </button>
-              ))}
-            </div>
           </div>
 
           {tab === "periksa" && (
@@ -855,7 +875,7 @@ export default function Home() {
                             <th>No</th>
                             <th>Supplier</th>
                             <th className="num">Baris</th>
-                            <th className="num">Total amt</th>
+                            <th className="num">Total Nominal</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -885,7 +905,7 @@ export default function Home() {
                         <thead>
                           <tr>
                             <th>No</th>
-                            <th className="num">Nominal (amt)</th>
+                            <th className="num">Nominal</th>
                             <th className="num">Baris</th>
                             <th className="num">Total</th>
                           </tr>
@@ -968,115 +988,78 @@ export default function Home() {
           )}
 
           {tab === "input" && (
-            <section className="card">
-              {checkNote && <div className="alert alert-ok">{checkNote}</div>}
-              {hasErrors && <div className="alert alert-err">Input dikunci karena masih ada error di tab Periksa.</div>}
-              {counts!.pending > 0 ? (
-                <>
-                  <BatchPicker value={batchN} limit={limit} disabled={runningBatch} onChange={setBatchN} />
-                  <div className="field">
-                    <label htmlFor="runOp">Nama operator</label>
-                    <input id="runOp" maxLength={10} value={runOperator} disabled={runningBatch} onChange={(e) => setRunOperator(e.target.value)} />
-                  </div>
-                  <button type="button" className="btn btn-primary" disabled={runningBatch || hasErrors || !runOperator.trim() || n < 1 || n > limit} onClick={() => setConfirming(true)}>
-                    Input {n || 0} baris (Batch #{activeJob.next_batch_no})
-                  </button>
-                </>
-              ) : (
-                <button type="button" className="btn btn-primary" onClick={() => setTab("rekon")}>Lanjut ke rekonsiliasi</button>
-              )}
-              {(runningBatch || progress.total > 0) && (
-                <div role="status">
-                  <div className="bar">
-                    <div style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} />
-                  </div>
-                  <p>
-                    {progress.total ? `${progress.done} dari ${progress.total} baris` : "Mengecek database..."}
-                    {runningBatch && ", jangan tutup halaman."}
-                  </p>
-                </div>
-              )}
+            <div className="two-col">
+              <section className="card">
+                <h3 className="card-title">Atur batch</h3>
+                {hasErrors && <div className="alert alert-err">Input dikunci karena masih ada error di tab Periksa.</div>}
+                {counts!.pending > 0 ? (
+                  <>
+                    <BatchPicker value={batchN} limit={limit} disabled={runningBatch} onChange={setBatchN} />
+                    <div className="field">
+                      <label htmlFor="runOp">Nama operator</label>
+                      <input id="runOp" maxLength={10} value={runOperator} disabled={runningBatch} onChange={(e) => setRunOperator(e.target.value)} />
+                    </div>
+                    <p>{n || 0} baris · total <strong>{formatRp(nextTotal)}</strong></p>
+                    <button type="button" className="btn btn-primary btn-block" disabled={runningBatch || hasErrors || !runOperator.trim() || n < 1 || n > limit} onClick={() => setConfirming(true)}>
+                      {runningBatch ? "Memproses..." : `Input ${n || 0} baris (Batch #${activeJob.next_batch_no})`}
+                    </button>
+                  </>
+                ) : (
+                  <button type="button" className="btn btn-primary btn-block" onClick={() => setTab("rekon")}>Lanjut ke verifikasi</button>
+                )}
+              </section>
 
-              {lastRun && (
-                <div style={{ marginTop: 16 }}>
-                  <div className={lastRun.stopped_on_error ? "alert alert-err" : "alert alert-ok"}>
-                    <strong>Batch #{lastRun.batch_no}:</strong> dieksekusi {lastRun.executed_n} · Done{" "}
-                    {lastRun.ok_n} · Skipped {lastRun.skipped_n} · Failed {lastRun.failed_n}
-                    {lastRun.stopped_on_error && (
-                      <div style={{ marginTop: 4 }}>
-                        Berhenti [{formatStatusLabel(lastRun.stop_error_type || "")}]: {lastRun.stop_reason}
-                      </div>
-                    )}
+              <section className="card">
+                <h3 className="card-title">Hasil batch</h3>
+                {(runningBatch || progress.total > 0) && (
+                  <div role="status">
+                    <div className="bar"><div style={{ width: `${progress.total ? (progress.done / progress.total) * 100 : 0}%` }} /></div>
+                    <p>{progress.total ? `${progress.done} dari ${progress.total} baris` : "Mengecek database..."}{runningBatch && ", jangan tutup halaman."}</p>
                   </div>
-
-                  {lastRun.outcomes.length > 0 && (
-                    <>
-                      <div className="table-wrap">
-                        <table>
-                          <thead>
-                            <tr>
-                              <th>No</th>
-                              <th>cha_id</th>
-                              <th className="num">amt</th>
-                              <th>Status</th>
-                              <th>dcs_id</th>
-                              <th className="num">@dpp</th>
-                              <th className="num">@tax</th>
-                              <th>Keterangan / @cErr</th>
-                            </tr>
-                          </thead>
-                          <tbody>
-                            {outcomesPaged.slice.map((o) => (
-                              <tr key={o.seq}>
-                                <td>{o.seq}</td>
-                                <td className="mono">{o.cha_id}</td>
-                                <td className="num">{formatRp(o.amt)}</td>
-                                <td>
-                                  <StatusText value={o.status} />
-                                </td>
-                                <td className="mono">{o.dcs_id || "-"}</td>
-                                <td className="num mono">{o.dpp_out || "-"}</td>
-                                <td className="num mono">{o.tax_out || "-"}</td>
-                                <td style={{ whiteSpace: "normal" }}>{o.err_msg || "-"}</td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
-                      <Pagination
-                        totalItems={lastRun.outcomes.length}
-                        pageSize={10}
-                        currentPage={outcomesPaged.currentPage}
-                        onPageChange={setOutcomesPage}
-                      />
-                    </>
-                  )}
-                </div>
-              )}
-
-              {failed.length > 0 && (
-                <div className="alert alert-err">
-                  <strong>{failed.length} baris gagal</strong>
-                  {failed.slice(0, 5).map((r) => <div key={r.id}>No {r.seq}, {r.cha_id}: {r.err_msg}</div>)}
-                </div>
-              )}
-            </section>
+                )}
+                {!runningBatch && !lastRun && <p>Belum ada batch yang dijalankan.</p>}
+                {!runningBatch && lastRun && (
+                  <>
+                    <div className="stats-grid">
+                      {[
+                        ["Berhasil", lastRun.ok_n],
+                        ["Dilewati", lastRun.skipped_n],
+                        ["Gagal", lastRun.failed_n],
+                        ["Nominal masuk", formatRp(lastRun.outcomes.filter((o) => o.status === "done").reduce((t, o) => t + o.amt, 0))],
+                      ].map(([label, value]) => (
+                        <div className="stat-box" key={label}>
+                          <div className="label">{label}</div>
+                          <div className="value">{value}</div>
+                        </div>
+                      ))}
+                    </div>
+                    {lastRun.stopped_on_error && <div className="alert alert-err">Berhenti: {lastRun.stop_reason}</div>}
+                  </>
+                )}
+                {failed.length > 0 && (
+                  <div className="alert alert-err">
+                    <strong>{failed.length} baris gagal</strong>
+                    {failed.slice(0, 5).map((r) => <div key={r.id}>No {r.seq}, {r.cha_id}: {r.err_msg}</div>)}
+                  </div>
+                )}
+              </section>
+            </div>
           )}
 
           {tab === "rekon" && (
             <section className="card">
               <div className="actions">
-                <button type="button" className="btn btn-primary" onClick={handleReconcile} disabled={loadingRec || runningBatch}>{loadingRec ? "Memeriksa..." : "Jalankan rekonsiliasi"}</button>
+                <button type="button" className="btn btn-primary" onClick={handleReconcile} disabled={loadingRec || runningBatch}>{loadingRec ? "Memeriksa..." : "Jalankan verifikasi"}</button>
                 <a className="btn btn-secondary" href={`/api/jobs/${activeJob.id}/report.xlsx`}>Unduh laporan Excel</a>
               </div>
               {reconciliation && verdict && (
                 <>
                   <div className={`alert alert-${verdict[0]}`}><strong>{verdict[1]}</strong> Dicek {checkedAt}. {reconciliation.db_check_note}</div>
                   <details open={reconciliation.note_mismatches.length > 0}>
-                    <summary>Nota (sl_dcs): {reconciliation.notes_matched} dari {reconciliation.notes_checked} cocok</summary>
+                    <summary>Nota Debet: {reconciliation.notes_matched} dari {reconciliation.notes_checked} cocok</summary>
                     {reconciliation.note_mismatches.length > 0 && (
                       <div className="alert alert-err">
-                        <strong>Ketidakcocokan sl_dcs ({reconciliation.note_mismatches.length}):</strong>
+                        <strong>Ketidakcocokan Nota Debet ({reconciliation.note_mismatches.length}):</strong>
                         <ul style={{ marginTop: 6, paddingLeft: 18 }}>
                           {recMismatchPaged.slice.map((m, i) => (
                             <li key={i}>
@@ -1095,15 +1078,15 @@ export default function Home() {
 
                   </details>
                   <details open={badCars.length > 0}>
-                    <summary>Unit (ms_sl_car): {badCars.length} bermasalah dari {reconciliation.car_checks.length}</summary>
+                    <summary>Data Unit: {badCars.length} bermasalah dari {reconciliation.car_checks.length}</summary>
                     {badCars.map((c) => <p key={c.cha_id}>{c.cha_id}: {c.found_in_db ? `selisih ${formatRp(c.diff)}` : "tidak ditemukan"}</p>)}
                   </details>
                   <details open={reconciliation.supplier_checks.some((c) => c.diff !== 0)}>
-                    <summary>Saldo supplier (ms_sup)</summary>
+                    <summary>Saldo Supplier</summary>
                     <p>Transaksi lain pada supplier yang sama juga bisa menimbulkan selisih.</p>
                     {reconciliation.supplier_checks.length > 0 && (
                       <div style={{ marginBottom: 16 }}>
-                        <h3 className="card-title">Saldo Supplier (ms_sup.amt_buy)</h3>
+                        <h3 className="card-title">Rincian Saldo Supplier</h3>
                         <div className="table-wrap">
                           <table>
                             <thead>
@@ -1111,9 +1094,9 @@ export default function Home() {
                                 <th>No</th>
                                 <th>Supplier</th>
                                 <th className="num">Saldo Awal</th>
-                                <th className="num">DPP Done Job</th>
+                                <th className="num">Total DPP Terinput</th>
                                 <th className="num">Perkiraan Akhir</th>
-                                <th className="num">Saldo DB Sekarang</th>
+                                <th className="num">Saldo di Sistem</th>
                                 <th className="num">Selisih</th>
                               </tr>
                             </thead>
@@ -1158,7 +1141,7 @@ export default function Home() {
                     {st ? formatStatusLabel(st) : "Semua"}
                   </button>
                 ))}
-                <input type="search" aria-label="Cari" placeholder="Cari No Rangka / dcs_id" value={query} onChange={(e) => { setQuery(e.target.value); setRowsPage(1); }} />
+                <input type="search" aria-label="Cari" placeholder="Cari No. Rangka / No. Nota Debet" value={query} onChange={(e) => { setQuery(e.target.value); setRowsPage(1); }} />
               </div>
               {loadingRows ? <p>Memuat baris...</p> : (<><div className="table-wrap">
                 <table>
@@ -1166,13 +1149,13 @@ export default function Home() {
                     <tr>
                       <th>No</th>
                       <th>Status</th>
-                      <th>dcs_id</th>
+                      <th>No. Nota Debet</th>
                       <th>Tanggal</th>
                       <th>Supplier</th>
-                      <th>No Rangka</th>
-                      <th className="num">amt</th>
-                      <th>Batch / Op</th>
-                      <th>Pesan / @cErr</th>
+                      <th>No. Rangka</th>
+                      <th className="num">Nominal</th>
+                      <th>Batch / Operator</th>
+                      <th>Keterangan / Pesan</th>
                     </tr>
                   </thead>
                   <tbody>

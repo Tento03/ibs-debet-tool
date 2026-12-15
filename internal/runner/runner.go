@@ -451,7 +451,7 @@ func (r *Runner) Reconcile(ctx context.Context, jobID int64) (*ReconciliationRep
 
 	branch, ok := r.cfg.Branch(job.BranchProfile)
 	if !ok || branch.Host == "" || branch.Host == "ISI_HOST" || branch.Database == "" || branch.Database == "ISI_NAMA_DATABASE" {
-		rep.DBCheckNote = "Rekonsiliasi ke DB IBS dilewati: profil cabang belum terkonfigurasi."
+		rep.DBCheckNote = "Verifikasi ke DB IBS dilewati: profil cabang belum terkonfigurasi."
 		return rep, nil
 	}
 

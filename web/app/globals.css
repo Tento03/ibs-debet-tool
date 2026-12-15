@@ -237,6 +237,11 @@ body {
   cursor: not-allowed;
 }
 
+.btn-block {
+  width: 100%;
+  margin-top: 8px;
+}
+
 .alert {
   border-radius: 9px;
   padding: 12px 15px;
@@ -500,6 +505,11 @@ progress {
   cursor: pointer;
 }
 
+.picker button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 .picker button[aria-pressed="true"] {
   border-color: var(--primary);
   background: var(--primary);
@@ -539,4 +549,14 @@ summary {
   cursor: pointer;
   font-weight: 600;
   padding: 8px 0;
+}
+
+.steps {
+  margin: 0 0 18px;
+  flex-wrap: wrap;
+}
+
+.tabs button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }

@@ -50,8 +50,7 @@
       "user": "ISI_USER",
       "password_env": "IBS_PASS_TANGERANG",
       "dcs_prefix": "DC-2613",
-      "sub_id": 7,
-      "sub_id2": 1,
+      "sub_id": 8,
       "per_ppn": 0,
       "allowed_suppliers": [
         "EXP130100025"
