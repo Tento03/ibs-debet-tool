@@ -178,6 +178,24 @@ function formatFileSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatDateTimeWIB(raw: string): string {
+  if (!raw) return "-";
+  const iso = raw.includes("T") ? raw : raw.replace(" ", "T") + "Z";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return raw;
+  return (
+    d.toLocaleString("id-ID", {
+      timeZone: "Asia/Jakarta",
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }) + " WIB"
+  );
+}
+
 function formatStatusLabel(raw: string): string {
   const s = (raw || "").trim().toLowerCase();
   if (!s) return "-";
@@ -296,6 +314,7 @@ export default function Home() {
   const [activeJob, setActiveJob] = useState<JobSummary | null>(null);
   const [activeBranchMeta, setActiveBranchMeta] = useState<PreviewResponse["branch"] | null>(null);
   const [preview, setPreview] = useState<PreviewResponse | null>(null);
+  const [checkingDB, setCheckingDB] = useState(false);
   const [checkNote, setCheckNote] = useState<string | null>(null);
   const [checkIssues, setCheckIssues] = useState<Issue[] | null>(null);
   const [checkProfile, setCheckProfile] = useState<PreviewResponse["db_profile"] | null>(null);
@@ -321,6 +340,7 @@ export default function Home() {
   const [outcomesPage, setOutcomesPage] = useState(1);
   const [rowsPage, setRowsPage] = useState(1);
   const [recSupPage, setRecSupPage] = useState(1);
+  const [recCarPage, setRecCarPage] = useState(1);
   const [recMismatchPage, setRecMismatchPage] = useState(1);
 
   const [tab, setTab] = useState<Tab>("periksa");
@@ -581,6 +601,7 @@ export default function Home() {
       }
       setReconciliation(data as ReconciliationReport);
       setRecSupPage(1);
+      setRecCarPage(1);
       setStale(false);
       setCheckedAt(new Date().toLocaleString("id-ID"));
       setRecMismatchPage(1);
@@ -594,11 +615,12 @@ export default function Home() {
   async function handleCheckJobDB() {
     if (!activeJob) return;
     setErrorMsg(null);
+    setCheckingDB(true);
     try {
       const res = await fetch(`/api/jobs/${activeJob.id}/check`, { method: "POST" });
       const data = await res.json();
       if (!res.ok) {
-        setErrorMsg(`[${data?.error?.type || "error"}] ${data?.error?.message || "Gagal cek DB"}`);
+        setErrorMsg(`[${data?.error?.type || "error"}] ${data?.error?.message || "Gagal cek sistem"}`);
         return;
       }
       if (data.job) {
@@ -608,13 +630,15 @@ export default function Home() {
       setCheckIssues(data.issues || []);
       setIssuesPage(1);
       setCheckNote(
-        `Cek DB selesai (${data.db_check_status}): ${data.synced_skipped_count || 0} baris yang sudah ada di sl_dcs ditandai Skipped.`
+        `Cek sistem selesai (${data.db_check_status}): ${data.synced_skipped_count || 0} baris yang sudah ada ditandai Skipped.`
       );
       await loadJobRows(activeJob.id, statusFilter);
       await loadRecentJobs();
       return data;
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : "Gagal mengecek DB");
+      setErrorMsg(err instanceof Error ? err.message : "Gagal mengecek sistem");
+    } finally {
+      setCheckingDB(false);
     }
   }
 
@@ -678,6 +702,7 @@ export default function Home() {
   const database = activeBranchMeta?.database || "-";
   const rec = reconciliation;
   const badCars = rec?.car_checks.filter((c) => !c.found_in_db || c.diff !== 0) || [];
+  const badCarsPaged = paginateItems(badCars, recCarPage, 10);
   const diffs = (rec?.note_mismatches.length || 0) + badCars.length + (rec?.supplier_checks.filter((c) => c.diff !== 0).length || 0);
   const verdict = !rec ? null
     : stale ? ["warn", "Perlu dicek ulang: ada batch baru setelah pengecekan."]
@@ -733,6 +758,8 @@ export default function Home() {
                       <tr>
                         <th>No</th>
                         <th>File</th>
+                        <th>Jenis Nota</th>
+                        <th>Tanggal</th>
                         <th>Status</th>
                         <th className="num">Progres</th>
                         <th className="num">Total</th>
@@ -740,10 +767,14 @@ export default function Home() {
                       </tr>
                     </thead>
                     <tbody>
-                      {jobsPaged.slice.map((j, idx) => (
+                      {jobsPaged.slice.map((j, idx) => {
+                        const branchLabel = branches.find((b) => b.name === j.branch_profile)?.label || j.branch_profile;
+                        return (
                         <tr key={j.id}>
                           <td>{(jobsPaged.currentPage - 1) * 8 + idx + 1}</td>
                           <td>{j.file_name}</td>
+                          <td>{branchLabel}</td>
+                          <td className="mono">{formatDateTimeWIB(j.created_at)}</td>
                           <td>
                             <StatusText value={j.status} />
                           </td>
@@ -773,7 +804,8 @@ export default function Home() {
                             </div>
                           </td>
                         </tr>
-                      ))}
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -789,6 +821,7 @@ export default function Home() {
 
           {uploadOpen && (
             <Modal title="Unggah File Sumber" onClose={() => setUploadOpen(false)}>
+              {errorMsg && <div className="alert alert-err">{errorMsg}</div>}
               <form onSubmit={handleUpload}>
                 <div className="form-grid" style={{ marginBottom: 14 }}>
                   {branches.length > 1 && (
@@ -931,8 +964,17 @@ export default function Home() {
                   </div>
                 </div>
 
-                <div className="actions">
+                {checkNote && <div className="alert alert-ok" style={{ marginTop: 12 }}>{checkNote}</div>}
+                <div className="actions" style={{ marginTop: 14 }}>
                   <button type="button" className="btn btn-primary" onClick={() => setTab("input")}>Lanjut ke input</button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    disabled={checkingDB || activeJob.counts.pending === 0}
+                    onClick={handleCheckJobDB}
+                  >
+                    {checkingDB ? "Mengecek Sistem..." : "Cek Ulang dari Sistem"}
+                  </button>
                 </div>
               </section>
               {activeIssues !== null && (
@@ -1038,7 +1080,20 @@ export default function Home() {
                 )}
                 {failed.length > 0 && (
                   <div className="alert alert-err">
-                    <strong>{failed.length} baris gagal</strong>
+                    <div className="actions" style={{ justifyContent: "space-between", marginBottom: 6 }}>
+                      <strong>{failed.length} baris gagal</strong>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => {
+                          setView("failed");
+                          setRowsPage(1);
+                          setDetail(true);
+                        }}
+                      >
+                        Lihat semua gagal
+                      </button>
+                    </div>
                     {failed.slice(0, 5).map((r) => <div key={r.id}>No {r.seq}, {r.cha_id}: {r.err_msg}</div>)}
                   </div>
                 )}
@@ -1055,6 +1110,20 @@ export default function Home() {
               {reconciliation && verdict && (
                 <>
                   <div className={`alert alert-${verdict[0]}`}><strong>{verdict[1]}</strong> Dicek {checkedAt}. {reconciliation.db_check_note}</div>
+                  <div className="stats-grid">
+                    <div className="stat-box">
+                      <div className="label">Nota Debet Cocok</div>
+                      <div className="value">{reconciliation.notes_matched} / {reconciliation.notes_checked}</div>
+                    </div>
+                    <div className="stat-box">
+                      <div className="label">Unit Sesuai</div>
+                      <div className="value">{reconciliation.car_checks.length - badCars.length} / {reconciliation.car_checks.length}</div>
+                    </div>
+                    <div className="stat-box">
+                      <div className="label">Selisih Saldo Supplier</div>
+                      <div className="value">{formatRp(reconciliation.supplier_checks.reduce((t, s) => t + s.diff, 0))}</div>
+                    </div>
+                  </div>
                   <details open={reconciliation.note_mismatches.length > 0}>
                     <summary>Nota Debet: {reconciliation.notes_matched} dari {reconciliation.notes_checked} cocok</summary>
                     {reconciliation.note_mismatches.length > 0 && (
@@ -1079,7 +1148,36 @@ export default function Home() {
                   </details>
                   <details open={badCars.length > 0}>
                     <summary>Data Unit: {badCars.length} bermasalah dari {reconciliation.car_checks.length}</summary>
-                    {badCars.map((c) => <p key={c.cha_id}>{c.cha_id}: {c.found_in_db ? `selisih ${formatRp(c.diff)}` : "tidak ditemukan"}</p>)}
+                    {badCars.length > 0 && (
+                      <div style={{ marginTop: 10 }}>
+                        <div className="table-wrap">
+                          <table>
+                            <thead>
+                              <tr>
+                                <th>No</th>
+                                <th>No. Rangka</th>
+                                <th>Keterangan</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {badCarsPaged.slice.map((c, idx) => (
+                                <tr key={c.cha_id}>
+                                  <td>{(badCarsPaged.currentPage - 1) * 10 + idx + 1}</td>
+                                  <td className="mono">{c.cha_id}</td>
+                                  <td>{c.found_in_db ? `Selisih ${formatRp(c.diff)}` : "Tidak ditemukan di sistem"}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <Pagination
+                          totalItems={badCars.length}
+                          pageSize={10}
+                          currentPage={badCarsPaged.currentPage}
+                          onPageChange={setRecCarPage}
+                        />
+                      </div>
+                    )}
                   </details>
                   <details open={reconciliation.supplier_checks.some((c) => c.diff !== 0)}>
                     <summary>Saldo Supplier</summary>
